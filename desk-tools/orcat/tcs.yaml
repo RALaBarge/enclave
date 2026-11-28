@@ -49,3 +49,6 @@ execution:
   mode: direct
   max_retries: 0
   timeout_ms: 40000
+
+integrity:
+  run_sha256: "93496acd0f6e85345bf1eabddea030ad48d1026b8d32dcaea1eea0405fac53a6"

@@ -87,3 +87,6 @@ execution:
   mode: direct
   max_retries: 0
   timeout_ms: 900000   # pop embeds each accepted entry: about a minute each on the core's CPU
+
+integrity:
+  run_sha256: "e66d12a699fb31dd31418e9ffd3f2382f89abdfc30753ac7d4265738f2f85f60"

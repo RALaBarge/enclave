@@ -91,3 +91,6 @@ execution:
   mode: direct
   max_retries: 0
   timeout_ms: 200000   # up to 90 s for the answers, then up to 90 s for the synthesizer, plus margin
+
+integrity:
+  run_sha256: "efd64cf170f806e8ac9b516ed0f215652e4eb91331a4661f66aca5f8ee060c7d"

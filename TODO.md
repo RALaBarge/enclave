@@ -16,8 +16,10 @@ and the console through an SSH tunnel as `sbxadmin`.
 1. **Sandbox reset.** `SBX_RESET_CMD` is empty on the running install (a reset takes about 65 s, 63 s of it the box rebooting, which
    is too slow per job), so jobs reuse the sandbox as the last job left it; each job still gets a fresh `bwrap`, and `/var/lib/sbx-work` persists by design. A reboot clears RAM and
    tmpfs, not disk. The real fix is booting the sandbox from the core (PXE, read-only root). Decide.
-2. **Pin the stubs.** No contract carries `integrity.run_sha256`. Run `agent-desk -pin` per tool, put the hash in DeskboxTools'
-   contracts, redeploy. The console's Tools tab shows "not pinned" until then.
+2. **Pins, what is left.** Every tool's contract carries `integrity.run_sha256` (done 2026-11-28; `python3 sync.py --pin`, and
+   `--check`/`--deploy` refuse a stale or missing pin). Not pinned: the interpreter (`interpreter_sha256` goes stale on every
+   python3 upgrade by design, so decide whether the core wants that), and the sandbox-side `tools/<name>/run` scripts on the
+   box, which the desk does not see.
 3. **Deploy what is merged but not installed:** `fanout` (needs `keys.json` on the core, see `desk-tools/README.md`) and the
    inline-spill desk extension (`docs/INLINE-SPILL.md`).
 4. **UI against real Pi:** chat is checked against real events (2026-11-24); Tree and Inspector are not. Directories: add
