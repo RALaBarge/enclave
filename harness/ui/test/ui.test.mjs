@@ -184,17 +184,19 @@ test("chat bar: model list, set model and level, token and cost line, compact, a
     tokens: { input: 50000, output: 10000, cacheRead: 40000, cacheWrite: 5000 }, cost: 0.45, contextUsage: { tokens: 60000, contextWindow: 200000, percent: 30 } } } });
   assert.deepEqual(validate(out.view), []);
   const shown = text(out.view);
-  assert.match(shown, /openrouter\/a\/one \(One\)/);
-  assert.match(shown, /openrouter\/a\/one \(One\) · \$3 \/ \$15 · 200k context/);   // the option shows price and context
-  assert.match(shown, /openrouter\/b\/two \(Two\) · free · 8k context/);  // zero both ways reads as free
+  assert.match(shown, /"placeholder":"openrouter\/a\/one · One · \$3 \/ \$15 · 200k context"/);   // the current model, as the box's placeholder
+  assert.match(shown, /"value":"openrouter\/a\/one"\},"One · \$3 \/ \$15 · 200k context"/);        // each list entry: key, then name, price, window
+  assert.match(shown, /"value":"openrouter\/b\/two"\},"Two · free · 8k context"/);                  // zero both ways reads as free
+  assert.match(shown, /"list":"models"/);
+  assert.match(shown, /"datalist"/);
   assert.doesNotMatch(shown, /per M|out per/);
   assert.match(shown, /context 30% of 200\.0k · \$3 \/ \$15/);   // the current model's price sits with the usage
   assert.match(shown, /in 50\.0k · out 10\.0k · cache 45\.0k · \$0\.4500 · context 30% of 200\.0k/);
 
-  out = c.update({ type: "ui", name: "setmodel", values: { model: "1" } });
+  out = c.update({ type: "ui", name: "setmodel", values: { model: "openrouter/b/two" } });
   assert.deepEqual(out.calls[0].body, { type: "set_model", provider: "openrouter", modelId: "b/two" });
-  out = c.update({ type: "ui", name: "setmodel", values: { model: "99" } });         // not in the list: nothing is sent
-  assert.deepEqual(out, {});
+  for (const typed of ["openrouter/b/tw", "", "  ", "nonsense", "openrouter/a/one"])    // half-typed, empty, unknown, or already current
+    assert.deepEqual(c.update({ type: "ui", name: "setmodel", values: { model: typed } }), {}, JSON.stringify(typed));
   out = c.update({ type: "ui", name: "setlevel", values: { level: "high" } });
   assert.deepEqual(out.calls[0].body, { type: "set_thinking_level", level: "high" });
   assert.deepEqual(c.update({ type: "ui", name: "setlevel", values: { level: "bogus" } }), {});   // only Pi's own levels go out

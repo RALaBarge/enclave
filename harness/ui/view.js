@@ -1,10 +1,10 @@
 // The view language: JSON arrays, ["tag", {attrs}, ...children], strings are text. Shared by the engine (renders) and the
 // tests (validate). Text only ever reaches the DOM through text nodes, so agent output cannot inject markup.
 export const TAGS = new Set(["div", "span", "b", "i", "pre", "code", "h2", "h3", "p", "button", "input", "textarea", "select",
-  "option", "label", "table", "thead", "tbody", "tr", "th", "td", "ul", "li", "details", "summary"]);
+  "option", "datalist", "label", "table", "thead", "tbody", "tr", "th", "td", "ul", "li", "details", "summary"]);
 // k = key (a changed key means a fresh element), c = class, d = data sent back with events, on = {click|input|change|enter: "message-name"} (a bare string means click)
 export const ATTRS = new Set(["k", "c", "d", "on", "name", "placeholder", "value", "type", "disabled", "title", "rows", "size",
-  "selected", "checked", "open"]);
+  "selected", "checked", "open", "list", "id"]);   // list/id tie an input to its datalist, inside the module's own shadow root
 export const INPUT_TYPES = new Set(["text", "number", "checkbox", "password"]);
 export const EVENTS = new Set(["click", "input", "change", "enter"]);
 

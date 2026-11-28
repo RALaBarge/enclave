@@ -35,7 +35,7 @@ button{font:inherit;border:1px solid var(--bd);background:var(--card);color:var(
 button.p{background:var(--ac);border-color:var(--ac);color:#fff}
 .mut{color:var(--mut)}.bad{color:var(--bad)}
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;font-size:12px}
-.bar select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:5px;padding:3px 6px;max-width:100%}
+.bar input,.bar select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:5px;padding:3px 6px;max-width:100%}
 .bar button{padding:3px 10px}
 .stat{font-family:ui-monospace,Menlo,Consolas,monospace;color:var(--mut)}
 .retry{border:1px solid var(--bad);border-radius:6px;padding:4px 8px;margin-bottom:8px;display:flex;gap:8px;align-items:center}
@@ -179,8 +179,9 @@ function priceOf(x) {
   if (!c || typeof c.input !== "number" || typeof c.output !== "number") return "";
   return c.input === 0 && c.output === 0 ? "free" : "$" + money(c.input) + " / $" + money(c.output);
 }
-const optionText = (x) => x.provider + "/" + x.id + (x.name && x.name !== x.id ? " (" + x.name + ")" : "") +
-  [priceOf(x), typeof x.contextWindow === "number" ? ctxText(x.contextWindow) : ""].filter(Boolean).map((t) => " · " + t).join("");
+const detail = (x) => [x.name && x.name !== x.id ? x.name : "", priceOf(x), typeof x.contextWindow === "number" ? ctxText(x.contextWindow) : ""]
+  .filter(Boolean).join(" · ");
+const optionText = (x) => modelKey(x) + (detail(x) ? " · " + detail(x) : "");
 function statLine() {
   if (!stats) return model && priceOf(model) ? priceOf(model) : "";
   const t = stats.tokens || {}, c = stats.contextUsage;
@@ -189,10 +190,14 @@ function statLine() {
     (c && typeof c.percent === "number" ? " · context " + Math.round(c.percent) + "% of " + fmtN(c.contextWindow) : "") +
     (model && priceOf(model) ? " · " + priceOf(model) : "");
 }
+// The model box is a native searchable list: click it to see every model, type to narrow it (the browser matches the
+// name, the price and the window), pick one to switch. It is empty with the current model as its placeholder, so the
+// list is not already narrowed to that one model; choosing a model rebuilds the box (its key changes) and clears it.
 const bar = () => ["div", { c: "bar" },
-  ["select", { name: "model", on: { change: "setmodel" }, k: "m" + (models ? models.length : 0) + (model ? modelKey(model) : ""), title: "model · dollars per million tokens, input / output" },
-    ...(models || (model ? [model] : [])).map((x, i) => ["option", { value: String(i), selected: !!model && modelKey(x) === modelKey(model) },
-      optionText(x)])],
+  ["input", { name: "model", type: "text", list: "models", size: 44, value: "", k: "m" + (models ? models.length : 0) + (model ? modelKey(model) : ""),
+    placeholder: model ? optionText(model) : "model", on: { input: "setmodel", change: "setmodel" },
+    title: "click to list, type to search · dollars per million tokens, input / output" }],
+  ["datalist", { id: "models" }, ...(models || []).map((x) => ["option", { value: modelKey(x) }, detail(x)])],
   ["select", { name: "level", on: { change: "setlevel" }, k: "l" + level, title: "thinking level" },
     ...LEVELS.map((l) => ["option", { value: l, selected: l === level }, l])],
   ["span", { c: "stat" }, statLine()],
@@ -255,8 +260,11 @@ export function update(m) {
   if (m.name === "compact") { compacting = true; err = ""; return { view: view(), calls: [cmd("compact", { type: "compact" }, 300)] }; }
   if (m.name === "setlevel") return LEVELS.includes(m.values.level) ? { calls: [cmd("setlevel", { type: "set_thinking_level", level: m.values.level })] } : {};
   if (m.name === "setmodel") {
-    const x = models && models[Number(m.values.model)];
-    return x ? { calls: [cmd("setmodel", { type: "set_model", provider: x.provider, modelId: x.id })] } : {};
+    // Only an exact choice from the list counts, so typing a half-written name sends nothing.
+    const want = String(m.values.model || "").trim();
+    const x = models && want && models.find((y) => modelKey(y) === want);
+    if (!x || (model && modelKey(model) === want)) return {};
+    return { calls: [cmd("setmodel", { type: "set_model", provider: x.provider, modelId: x.id })] };
   }
   const text = (m.values.prompt || "").trim();
   if (m.name !== "send" || !text) return {};
