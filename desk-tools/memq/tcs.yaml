@@ -55,7 +55,7 @@ output:
             events:     { type: array, maxItems: 200, items: { type: integer } }
             note:       { type: string, maxLength: 2000 }
             created_at: { type: string, maxLength: 32 }
-            memory_id:  { type: [string, "null"], maxLength: 80 }
+            memory_id:  { anyOf: [{ type: string, maxLength: 80 }, { type: "null" }] }   # the desk's schema subset has anyOf, not type lists
       applied:
         type: array
         maxItems: 500
@@ -76,7 +76,7 @@ output:
             id:         { type: string, maxLength: 80 }
             text:       { type: string, maxLength: 8000 }
             distance:   { type: number }
-            updated_at: { type: [string, "null"], maxLength: 32 }
+            updated_at: { anyOf: [{ type: string, maxLength: 32 }, { type: "null" }] }
 
 allowed_side_effects:
   files: []
