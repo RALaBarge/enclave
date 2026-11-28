@@ -25,6 +25,7 @@ MODELS = {"data": [
     {"id": "c/free", "name": "Free", "created": 20, "context_length": 32000,
      "pricing": {"prompt": "0", "completion": "0"}, "architecture": {"input_modalities": ["text"]}},
     {"id": "d/unpriced", "name": "Odd", "context_length": 4000},
+    {"id": "e/router", "name": "Router", "context_length": 9000, "pricing": {"prompt": "-1", "completion": "-1"}},
 ]}
 
 
@@ -93,13 +94,15 @@ class Orcat(unittest.TestCase):
 
     def test_models_filters_sorts_and_limits(self):
         r = self.ok({"op": "models", "sort": "price"})
-        self.assertEqual([m["id"] for m in r["items"]], ["c/free", "a/cheap", "b/big", "d/unpriced"])  # unpriced last
+        self.assertEqual([m["id"] for m in r["items"]][:3], ["c/free", "a/cheap", "b/big"])
+        self.assertEqual({m["id"] for m in r["items"]}, {"c/free", "a/cheap", "b/big", "d/unpriced", "e/router"})
+        self.assertEqual({m["id"] for m in r["items"][3:]}, {"d/unpriced", "e/router"})        # unknown prices last; -1 is not cheapest
         r = self.ok({"op": "models", "input_modality": "image"})
         self.assertEqual([m["id"] for m in r["items"]], ["b/big"])
         r = self.ok({"op": "models", "min_context": 30000, "sort": "context"})
         self.assertEqual([m["id"] for m in r["items"]], ["b/big", "c/free"])
         r = self.ok({"op": "models", "max_prompt_price": 0.000005})
-        self.assertEqual({m["id"] for m in r["items"]}, {"a/cheap", "c/free"})     # an unpriced model is not "cheap"
+        self.assertEqual({m["id"] for m in r["items"]}, {"a/cheap", "c/free"})     # an unpriced or -1 model is not "cheap"
         r = self.ok({"op": "models", "query": "VISION"})
         self.assertEqual([m["id"] for m in r["items"]], ["b/big"])
         r = self.ok({"op": "models", "sort": "newest", "limit": 2})

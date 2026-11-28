@@ -94,6 +94,13 @@ def num(v):
         return None
 
 
+def price_of(m):
+    """Dollars per prompt token, or None when unknown. OpenRouter reports -1 for a router whose price depends on the
+    model it picks; that is "unknown", not "cheapest"."""
+    p = num((m.get("pricing") or {}).get("prompt")) if isinstance(m.get("pricing"), dict) else None
+    return p if p is not None and p >= 0 else None
+
+
 def model_row(m):
     arch = m.get("architecture") if isinstance(m.get("architecture"), dict) else {}
     pricing = m.get("pricing") if isinstance(m.get("pricing"), dict) else {}
@@ -122,7 +129,7 @@ def op_models(base, headers, req):
             continue
         if min_ctx is not None and not (num(m.get("context_length")) or 0) >= min_ctx:
             continue
-        price = num((m.get("pricing") or {}).get("prompt")) if isinstance(m.get("pricing"), dict) else None
+        price = price_of(m)
         if max_price is not None and (price is None or price > max_price):
             continue
         out.append((m, price))
