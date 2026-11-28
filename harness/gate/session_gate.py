@@ -63,7 +63,7 @@ def lockdown():
         headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-            return json.load(r)
+            doc = json.load(r)
     except urllib.error.HTTPError as e:
         detail = ""
         try:
@@ -73,6 +73,11 @@ def lockdown():
         raise RuntimeError("console answered %d%s" % (e.code, ": " + detail if detail else ""))
     except (OSError, ValueError) as e:
         raise RuntimeError("%s: %s" % (type(e).__name__, e))
+    # A 200 alone proves nothing: another process on the console's port, or a console bug, would pass. The answer has
+    # to say the session profile is the one in force.
+    if not isinstance(doc, dict) or doc.get("profile") != "session":
+        raise RuntimeError("console answered 200 but did not confirm the session profile")
+    return doc
 
 
 class H(BaseHTTPRequestHandler):

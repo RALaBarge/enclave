@@ -34,6 +34,36 @@ NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
 # running, and the desk records a failure for work that succeeded.
 CLIENT_TIMEOUT = 375
 
+# What the broker's reason codes mean, in words the agent can act on. The broker sends only a code from its own
+# fixed list, so nothing the sandbox wrote reaches this text.
+HINTS = {
+    "gate_refused": "the gate refused this URL: its host is not on the gate's allowlist, it is not a plain http(s) URL, "
+                    "or the page redirected to a host that is not allowed. Do not retry the same URL.",
+    "gate_unauthorized": "the gate rejected the sandbox's token. Ryan has to refresh it (sbx-fetch-gate); retrying will not help.",
+    "gate_bad_request": "the gate could not use the request: check the url and settle values.",
+    "gate_failed": "the gate reached the browser but the page load or fetch failed (an error page, a timeout, "
+                   "a blocked site). Retrying later may work.",
+    "gate_unreachable": "the sandbox could not reach the gate: browserbox on win11 is down or the firewall blocks it. "
+                        "Retrying will not help until Ryan fixes it.",
+    "tool_failed": "the tool exited with an error it did not describe.",
+    "stdout_not_json": "the tool printed something that is not JSON.",
+    "stdout_too_big": "the tool's output was too large.",
+    "sandbox_timeout": "the tool ran past its time limit in the sandbox.",
+    "bad_request": "the sandbox refused the request as malformed.",
+    "lane_busy": "the sandbox is busy with other jobs and the wait ran out; try again shortly.",
+    "sandbox_not_reset": "the sandbox is being reset after a failed reset; try again shortly.",
+    "lockdown_failed": "the core could not lock the firewall down for a network job, so the job was not run.",
+}
+REASON_RE = re.compile(r"^[a-z0-9_]{1,40}$")
+
+
+class BrokerError(Exception):
+    """The broker refused or failed the job; `reason` is its own code, checked against REASON_RE."""
+
+    def __init__(self, status, reason):
+        super().__init__(reason)
+        self.status, self.reason = status, reason
+
 
 class UnixConnection(http.client.HTTPConnection):
     """http.client over a unix socket; there is no address to resolve."""
@@ -76,7 +106,12 @@ try:
         resp = conn.getresponse()
         raw = resp.read()
         if resp.status != 200:
-            raise RuntimeError(f"broker status {resp.status}")
+            reason = ""
+            try:
+                reason = json.loads(raw).get("error", "")
+            except (ValueError, AttributeError):
+                pass
+            raise BrokerError(resp.status, reason if isinstance(reason, str) and REASON_RE.fullmatch(reason) else "")
     finally:
         conn.close()
     resp = json.loads(raw)
@@ -87,6 +122,12 @@ try:
             f.write(base64.b64decode(b64, validate=True))
     if resp["output"] is not None or not resp["files"]:
         json.dump(resp["output"], sys.stdout)  # output-file tools print nothing, like the originals
+except BrokerError as e:
+    if e.reason:
+        print(f"sbx stub failed: {e.reason}: {HINTS.get(e.reason, 'the broker gave no further detail')}", file=sys.stderr)
+    else:
+        print(f"sbx stub failed: broker status {e.status}", file=sys.stderr)
+    sys.exit(1)
 except Exception as e:
     print(f"sbx stub failed: {type(e).__name__}", file=sys.stderr)
     sys.exit(1)

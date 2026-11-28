@@ -97,5 +97,16 @@ class Tools(unittest.TestCase):
         self.assertNotIn("/deskbox/work", args)
 
 
+class FailureCodes(unittest.TestCase):
+    def test_a_tool_may_pick_20_to_29_and_nothing_else_passes_through(self):
+        for rc in range(20, 30):
+            self.assertEqual(sbx_run.failure_code(rc, b""), rc)
+        for rc in (1, 2, 4, 7, 9, 19, 30, 255):     # a tool cannot forge the sandbox's own signals
+            self.assertEqual(sbx_run.failure_code(rc, b""), 5)
+
+    def test_bwrap_failing_is_not_mistaken_for_a_tool_code(self):
+        self.assertEqual(sbx_run.failure_code(21, b"bwrap: setting up uid map"), 7)
+
+
 if __name__ == "__main__":
     unittest.main()

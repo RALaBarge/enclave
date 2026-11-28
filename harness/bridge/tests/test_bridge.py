@@ -719,7 +719,7 @@ class Persistence(unittest.TestCase):
         state = tempfile.mkdtemp()
         app = S.App(FAKE, state_dir=state, name="restart", cwd_root=tempfile.gettempdir())
         s = app.reg.create(tempfile.gettempdir(), "stopped")
-        app.reg.stop_all()                                   # what SIGTERM does to the service
+        app.reg.stop_all()                                   # a stop that does end the Pi (DELETE, pipe mode)
         again = S.App(FAKE, state_dir=state, name="restart", cwd_root=tempfile.gettempdir())
         self.addCleanup(again.reg.stop_all)
         info = again.reg.get(s.id).info()
@@ -727,6 +727,32 @@ class Persistence(unittest.TestCase):
         rec = next(x for x in self.records(state) if x["id"] == s.id)
         self.assertEqual(rec["state"], "dead")
         self.assertNotIn("channel", rec)
+
+    def test_clean_restart_leaves_the_pi_for_reattach(self):
+        # The first bridge runs in its own process, as in production: two registries in one test process would
+        # have two readers on one FIFO, which is a race the service never has.
+        state = tempfile.mkdtemp()
+        ready = os.path.join(state, "ready.json")
+        script = (
+            "import json, sys, tempfile\n"
+            "sys.path.insert(0, %r)\n"
+            "import server as S\n"
+            "app = S.App(%r, state_dir=%r, name='restart', cwd_root=tempfile.gettempdir())\n"
+            "s = app.reg.create(tempfile.gettempdir(), 'kept')\n"
+            "app.reg.detach_all()\n"                       # what SIGTERM does to the service
+            "json.dump({'id': s.id, 'pid': s.pid}, open(%r, 'w'))\n"
+        ) % (os.path.dirname(HERE), FAKE, state, ready)
+        subprocess.run([sys.executable, "-B", "-c", script], check=True, timeout=30,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        d = self._read_json(ready)
+        self.addCleanup(self._kill, d["pid"])
+        self.assertTrue(pid_alive(d["pid"]))                # the Pi outlived the clean shutdown
+        rec = next(x for x in self.records(state) if x["id"] == d["id"])
+        self.assertEqual(rec["state"], "alive")
+        self.assertIn("channel", rec)
+        app, _ = self.reopen(state)
+        info = app.reg.get(d["id"]).info()
+        self.assertEqual((info["alive"], info["state"], info["pid"]), (True, "alive", d["pid"]))
 
 
 class Peering(unittest.TestCase):

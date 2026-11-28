@@ -63,18 +63,15 @@ exit code, and commands to it answer 502. `DELETE /sessions/{id}` stops the proc
 the record, so `GET /sessions` shows sessions from the previous run instead of forgetting them.
 
 The FIFO channel is what makes this possible with Pi's stdin/stdout RPC mode: the child keeps a read/write end
-of each FIFO, so it does not see EOF when the bridge process dies. Three consequences:
+of each FIFO, so it does not see EOF when the bridge process dies. Two consequences:
 
-* POSIX only. On Windows the bridge uses anonymous pipes, a restart cannot reattach, and old records come back
-  `dead`.
 * `stop` signals a session (SIGTERM, then SIGKILL) instead of closing its stdin, because closing the bridge's
   end is not EOF for a child that holds the other end.
 * Events the Pi wrote while no bridge was reading are consumed while checking that the channel works; the
   event ring lived in the old bridge process anyway, so a reattached session starts with an empty one.
 
-A restart of the shipped systemd unit is not the case this helps: the default `KillMode=control-group` stops
-the Pi processes along with the bridge, so those sessions come back `dead`. Reattachment covers the bridge
-process dying while its children keep running (a crash under a supervisor that does not kill the group).
+This covers a clean restart too: SIGTERM detaches (the Pi processes keep running) and the shipped unit uses
+`KillMode=process`, so the next start reattaches.
 
 ## Files
 
@@ -120,4 +117,4 @@ The bridge does not talk to Loom. `harness/loomship` ships Pi's session files in
 * The envelope is a mitigation against prompt injection, not a boundary. The sandbox still does the real enforcement.
 * Run on the harness side only. The sbx box has no route out and must not run this.
 * Verified on one machine (real pairing and signed messages through the live tailnet address). Not yet between two machines.
-* The VM image installs Tailscale and `pi-bridge`; peer messaging stays off until you add `--peers`.
+* `provision.sh` installs Tailscale and `pi-bridge`; peer messaging stays off until you add `--peers`.

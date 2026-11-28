@@ -19,7 +19,9 @@ Response (stdout, one JSON doc), only on success:
 Exit codes are the ONLY failure signal (stderr text is never forwarded):
   2 bad request   3 unknown tool   4 stdout too big   5 tool exited non-zero
   6 stdout not JSON   7 bwrap itself failed   8 killed by signal
-  9 timeout   10 bad output files
+  9 timeout   10 bad output files   11 request too big
+  20-29 a code the tool chose for a failure it understood (the gate's refusal and the like);
+        the broker maps each to a fixed reason, so the tool's own words never travel.
 7 and 8 are the ones worth alarming on (sandbox/escape-adjacent).
 """
 import base64
@@ -146,6 +148,16 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
 
 
+TOOL_CODES = range(20, 30)
+
+
+def failure_code(returncode, stderr_head):
+    """sbx-run's exit code for a tool that exited non-zero. Only the number crosses; no sandbox text does."""
+    if stderr_head.startswith(b"bwrap:"):
+        return 7
+    return returncode if returncode in TOOL_CODES else 5
+
+
 def run_tool(tool_dir, in_dir, out_dir, payload, timeout, work, network=False, workspace=None):
     err = open(os.path.join(work, "stderr"), "w+b")  # never forwarded, only classified
     p = subprocess.Popen(bwrap_args(tool_dir, in_dir, out_dir, network, workspace), stdin=subprocess.PIPE,
@@ -186,7 +198,7 @@ def run_tool(tool_dir, in_dir, out_dir, payload, timeout, work, network=False, w
         return 8
     if p.returncode != 0:
         err.seek(0)
-        return 7 if err.read(64).startswith(b"bwrap:") else 5
+        return failure_code(p.returncode, err.read(64))
     try:
         files = collect_out(out_dir)
     except (ValueError, OSError):

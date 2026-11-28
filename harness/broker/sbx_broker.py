@@ -87,7 +87,10 @@ FILE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
 # sbx-run exit code -> reason (sandbox stderr text is never trusted or kept)
 REASONS = {2: "bad_request", 3: "unknown_tool", 4: "stdout_too_big", 5: "tool_failed",
            6: "stdout_not_json", 7: "bwrap_failed", 8: "killed_by_signal",
-           9: "sandbox_timeout", 10: "bad_output_files", 11: "request_too_big", 255: "ssh_failed"}
+           9: "sandbox_timeout", 10: "bad_output_files", 11: "request_too_big", 255: "ssh_failed",
+           # the codes a tool picks for a failure it understood (sbx-run forwards 20-29 as they are)
+           20: "gate_unauthorized", 21: "gate_refused", 22: "gate_bad_request", 23: "gate_failed",
+           24: "gate_unreachable"}
 # Worth a human looking at: the sandbox layer itself misbehaved, or the tool died on a signal.
 ALERT = {"bwrap_failed", "killed_by_signal", "ssh_failed", "bad_envelope"}
 
@@ -153,7 +156,11 @@ class UsedTokens:
         self._lock = threading.Lock()
 
     def claim(self, job_id, attempt, ts, now):
-        """True the first time; False for a replay. Old entries are forgotten."""
+        """True the first time; False for a replay; None when the store is full of still-valid tokens.
+
+        Only entries older than the token's own lifetime are forgotten. Dropping a live one to make room would
+        make that token replayable, so a full store refuses the new job instead (fail closed).
+        """
         with self._lock:
             horizon = now - TOKEN_MAX_AGE_S
             for k in [k for k, t in self._seen.items() if t < horizon]:
@@ -162,7 +169,7 @@ class UsedTokens:
             if k in self._seen:
                 return False
             if len(self._seen) >= self.limit:
-                del self._seen[min(self._seen, key=self._seen.get)]
+                return None
             self._seen[k] = ts
             return True
 
@@ -413,7 +420,7 @@ def _run_reset():
 def reset_sbx(routine=True):
     """Reset the sandbox and record whether it is safe for the next job.
 
-    Returns True when there is nothing to reset (lite mode, where each job
+    Returns True when there is nothing to reset (no reset command, where each job
     already gets a fresh bwrap) or when the command exits 0. A non-zero exit,
     timeout or failure to start is recorded; the next job is then refused
     until a reset succeeds. Called only while the lane is held.
@@ -493,7 +500,7 @@ class H(BaseHTTPRequestHandler):
             if not isinstance(caller, str) or not TOOL_RE.fullmatch(caller):
                 raise ValueError
             job_id, attempt, ts, mac = req["job_id"], req["attempt"], req["ts"], req["mac"]
-            if (not isinstance(job_id, str) or not JOB_ID_RE.match(job_id)
+            if (not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id)
                     or type(attempt) is not int or type(ts) is not int
                     or not isinstance(mac, str) or not re.fullmatch(r"[0-9a-f]{64}", mac)):
                 raise ValueError
@@ -530,7 +537,11 @@ class H(BaseHTTPRequestHandler):
                 or abs(now - ts) > TOKEN_MAX_AGE_S):
             log(f"ALERT bad_token tool={tool} caller={caller}")
             return self._err(403, "bad_token")
-        if not used_tokens.claim(job_id, attempt, ts, now):
+        claimed = used_tokens.claim(job_id, attempt, ts, now)
+        if claimed is None:
+            log(f"ALERT token_store_full tool={tool} caller={caller}")
+            return self._err(503, "token_store_full")
+        if not claimed:
             log(f"ALERT token_replayed tool={tool} caller={caller} job={job_id}")
             return self._err(403, "token_replayed")
 

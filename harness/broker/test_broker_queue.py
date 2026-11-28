@@ -281,6 +281,15 @@ class BrokerTest(unittest.TestCase):
         for env in ("DESKBOX_JOB_ID", "DESKBOX_ATTEMPT", "DESKBOX_JOB_TS", "DESKBOX_JOB_MAC"):
             self.assertIn(env, text)
 
+    def test_every_broker_reason_has_words_in_the_stub(self):
+        # A reason with no hint reaches the agent as a bare code. The gate's reasons are the ones the agent can act on.
+        with open(os.path.join(HERE, "..", "stub", "run.py"), encoding="utf-8") as f:
+            text = f.read()
+        for code in (20, 21, 22, 23, 24):
+            self.assertIn('"%s":' % sbx_broker.REASONS[code], text)
+        for reason in ("tool_failed", "sandbox_timeout", "stdout_not_json", "bad_request"):
+            self.assertIn('"%s":' % reason, text)
+
     # -- malformed requests answer, they do not drop the connection ------
 
     def raw_post(self, body, content_length=None):

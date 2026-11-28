@@ -31,6 +31,7 @@ STDERR_RING = 200
 MAX_LINE = 64 * 1024 * 1024  # long-session get_messages replies are big (piface hit hangs below this)
 CALL_PREFIX = "br-"  # ids the bridge mints for its own request/response matching
 READ_CHUNK = 64 * 1024
+MAX_CALL_TIMEOUT = 600      # seconds a caller may ask one command to wait
 REATTACH_TIMEOUT = 3.0     # how long a freshly started registry waits for a reply from an existing Pi
 FIFO_CHANNEL = os.name == "posix" and hasattr(os, "mkfifo") and fcntl is not None
 RECORD_VERSION = 1
@@ -178,6 +179,11 @@ class Session:
         s._init(str(rec["id"]), str(rec.get("cwd") or os.getcwd()), rec.get("name"),
                 float(rec.get("created_at") or time.time()), state_dir)
         s.reattached = True
+        # The events themselves are gone with the old bridge, but their numbers must not restart: a browser tab
+        # reconnects with Last-Event-ID = the last id it saw and waits for anything higher. Start above every id the
+        # old bridge can have handed out: the saved last_seq (written at a clean shutdown), or the clock in
+        # milliseconds, which a counter of events cannot have reached. The jump shows the tab there was a gap.
+        s._seq = max(int(rec.get("last_seq") or 0) if isinstance(rec.get("last_seq"), int) else 0, int(time.time() * 1000))
         s.pid = rec.get("pid") if isinstance(rec.get("pid"), int) and not isinstance(rec.get("pid"), bool) else None
         ch = rec.get("channel") if isinstance(rec.get("channel"), dict) else {}
         if not under_roots(s.cwd, cwd_roots):
@@ -358,7 +364,7 @@ class Session:
                 del self._rbuf[:nl + 1]
                 try:
                     msg = json.loads(raw.decode("utf-8"))
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if isinstance(msg, dict) and msg.get("type") == "response" and msg.get("id") == cid:
                     return msg
@@ -398,7 +404,7 @@ class Session:
     def _handle_line(self, raw: bytes) -> None:
         try:
             msg = json.loads(raw.decode("utf-8"))
-        except ValueError:
+        except (ValueError, RecursionError):      # RecursionError: a line nested ~10000 deep, from tool arguments the model wrote
             self.stderr.append("non-JSON on stdout: " + raw[:200].decode("utf-8", "replace"))
             return
         if not isinstance(msg, dict):
@@ -447,6 +453,8 @@ class Session:
         Correlation uses an id minted here, never the caller's: two callers sharing an id must not share a slot.
         The caller's own id, if any, is put back on the response.
         """
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not 0 < timeout <= MAX_CALL_TIMEOUT:
+            raise ValueError("timeout must be a number above 0 and at most %d" % MAX_CALL_TIMEOUT)   # also refuses nan and inf
         client_id = cmd.get("id")
         cid = CALL_PREFIX + uuid.uuid4().hex
         cmd = {**cmd, "id": cid}
@@ -586,7 +594,7 @@ class Session:
     def record(self) -> dict:
         alive = self.exited is None
         rec = {"id": self.id, "cwd": self.cwd, "name": self.name, "pid": self.pid,
-               "created_at": self.created, "state_dir": self.state_dir,
+               "created_at": self.created, "state_dir": self.state_dir, "last_seq": self.last_seq(),
                "state": "refused" if self.refused_reason else ("alive" if alive else "dead"),
                "exit_code": self.exited if self.exited not in (None, -1) else None}
         if self.refused_reason:
@@ -666,6 +674,21 @@ class Registry:
     def list(self) -> list[dict]:
         with self.lock:
             return [s.info() for s in self.sessions.values()]
+
+    def detach_all(self) -> None:
+        """Leave every FIFO-attached Pi running for the next bridge to reattach (a clean restart); stop the rest.
+
+        A pipe-mode Pi dies with the bridge's pipes, so it is stopped as before. The records stay `alive`
+        and the channel names stay on disk; nothing here closes or unlinks them.
+        """
+        with self.lock:
+            sessions = list(self.sessions.values())
+        for s in sessions:
+            if s.exited is None and s.channel and not s._pipe:
+                s.on_exit = None        # the reader must not rewrite the record as dead when the bridge exits
+                self._persist(s)
+            else:
+                s.stop()
 
     def stop_all(self) -> None:
         """Stop every Pi but keep the records: on the next start they are listed as dead."""

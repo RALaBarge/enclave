@@ -36,10 +36,21 @@ async function desk(path, { body, timeoutMs, signal } = {}) {
 		throw new Error(`desk ${path}: HTTP ${res.status}, not JSON: ${text.slice(0, 200)}`);
 	}
 	if (!res.ok) {
-		const v = doc && doc.violations ? "; violations: " + JSON.stringify(doc.violations) : "";
-		throw new Error(`desk ${path}: HTTP ${res.status}: ${(doc && doc.error) || text.slice(0, 200)}${v}`);
+		const v = doc && doc.violations ? "; violations: " + boundedPiece(doc.violations) : "";
+		throw new Error(`desk ${path}: HTTP ${res.status}: ${boundedPiece((doc && doc.error) || text.slice(0, 200))}${v}`);
 	}
 	return doc;
+}
+
+// What a failure may put in front of the model: each piece is cut, so a long error cannot get past the budget that every
+// result is held to. Defined before first use, as a function, so a hoisting change cannot reorder it.
+const ERROR_PIECE_MAX = 3000;
+function boundedPiece(v) {
+	const s = typeof v === "string" ? v : JSON.stringify(v) ?? "";
+	if (s.length <= ERROR_PIECE_MAX) return s;
+	let head = s.slice(0, ERROR_PIECE_MAX);
+	if (isHigh(head.charCodeAt(head.length - 1))) head = head.slice(0, -1);
+	return head + `…[${s.length - head.length} more chars cut]`;
 }
 
 function inputSchema(name, raw) {
@@ -79,7 +90,7 @@ export async function deskCall(name, input, signal) {
 	const status = job && job.status;
 	if (status === "done") return job.result ?? null; // a null result is omitted from the job, not a failure
 	if (status === "failed" || status === "canceled")
-		throw new Error(`desk job ${job.id} ${status}: ${job.error || "no error message"}`);
+		throw new Error(`desk job ${job.id} ${status}: ${boundedPiece(job.error || "no error message")}`);
 	if (status === "queued" || status === "running")
 		throw new Error(`desk job ${job.id} still ${status} after ${JOB_MAX_MS / 60000} min`);
 	throw new Error(`desk job ${job && job.id} has unknown status ${status}`);
@@ -128,19 +139,28 @@ function hintFor(path) {
 	return HINTS[leaf] || GENERIC_HINT;
 }
 
+// A slice by UTF-16 code unit can end between the two halves of a 4-byte character (emoji, some CJK). Such a half is
+// not valid Unicode, so a slice drops it: inline.py, the reference, slices by code point and never has one.
+const isHigh = (c) => c >= 0xd800 && c <= 0xdbff;
+const isLow = (c) => c >= 0xdc00 && c <= 0xdfff;
+const safeHead = (s) => (s.length && isHigh(s.charCodeAt(s.length - 1)) ? s.slice(0, -1) : s);
+const safeTail = (s) => (s.length && isLow(s.charCodeAt(0)) ? s.slice(1) : s);
+
 function cut(text, cap, total, hint) {
 	if (text.length <= cap) return text;
 	const body = Math.max(0, cap - marker(text.length - cap, total, hint).length);
-	if (body <= 0) return text.slice(0, cap);
+	if (body <= 0) return safeHead(text.slice(0, cap));
 	const headLen = Math.floor(body * HEAD_RATIO);
 	const tailLen = body - headLen;
 	let head = text.slice(0, headLen);
 	const breakAt = head.lastIndexOf("\n");
 	if (breakAt > headLen / 2) head = head.slice(0, breakAt);
+	head = safeHead(head);
 	let tail = tailLen ? text.slice(text.length - tailLen) : "";
 	if (tail) {
 		const resume = tail.indexOf("\n");
 		if (resume >= 0 && resume < tailLen / 2) tail = tail.slice(resume + 1);
+		tail = safeTail(tail);
 	}
 	return head + marker(text.length - head.length - tail.length, text.length, hint) + tail;
 }

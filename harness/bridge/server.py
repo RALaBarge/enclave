@@ -447,16 +447,28 @@ def make_handler(app: App):
             except OSError as e:
                 raise ValueError("cannot create directory: %s" % e)
             left = n
+            tmp = None
             try:
-                with open(target, "wb") as f:
+                fd, tmp = tempfile.mkstemp(prefix=".upload-", dir=parent)
+                with os.fdopen(fd, "wb") as f:
                     while left:
                         chunk = self.rfile.read(min(READ_CHUNK, left))
                         if not chunk:
                             raise ValueError("request body ended early")
                         f.write(chunk)
                         left -= len(chunk)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, target)          # the old file stays whole until the new one is complete
+                tmp = None
             except OSError as e:
                 raise ValueError("cannot write %s: %s" % (shown, e))
+            finally:
+                if tmp is not None:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
             return self._json(201, {"path": shown, "bytes": n})
 
         def _download(self, s, rel):
@@ -536,9 +548,15 @@ def make_handler(app: App):
                         raise ValueError("command needs a string 'type'")
                     if cmd["type"] not in COMMANDS:
                         raise ValueError("command %r is not allowed" % cmd["type"][:40])
+                    try:
+                        wait = float(q.get("timeout", ["30"])[0])
+                    except ValueError:
+                        raise ValueError("timeout must be a number")
+                    if not 0 < wait <= 600:          # refuses nan and inf too; checked before anything reaches Pi
+                        raise ValueError("timeout must be above 0 and at most 600 seconds")
                     if cmd["type"] in INPUT_COMMANDS:
                         app.lockdown()
-                    return self._json(200, s.call(cmd, timeout=float(q.get("timeout", ["30"])[0])))
+                    return self._json(200, s.call(cmd, timeout=wait))
                 if what == "ui-response" and m == "POST":
                     s.fire(ui_response(self._body()))
                     return self._json(202, {"ok": True})
@@ -685,7 +703,7 @@ def main(argv=None) -> int:
     stop.wait()
     for sv in servers:
         sv.shutdown()
-    app.reg.stop_all()
+    app.reg.detach_all()     # Pi keeps running; the next start reattaches (KillMode=process in the unit)
     return 0
 
 

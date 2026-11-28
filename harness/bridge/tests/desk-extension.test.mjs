@@ -1,5 +1,5 @@
 // Tests for desk-extension.js against a fake desk. No Pi needed.
-// Run: node --test harness/bridge/tests/test_desk_extension.mjs
+// Run: node --test harness/bridge/tests/
 import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync } from "node:fs";
 import http from "node:http";
