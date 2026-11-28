@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily check for OpenRouter models Pi does not list yet
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

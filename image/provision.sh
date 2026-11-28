@@ -300,7 +300,7 @@ chmod 640 /etc/sbxfw/tighten-token
 # Bitwarden token and project id (created by the operator; sbx-fetch-secrets reads them as root before pi-bridge starts).
 touch /etc/sbx/bws-token /etc/sbx/bws.env; chown root:root /etc/sbx/bws-token /etc/sbx/bws.env; chmod 600 /etc/sbx/bws-token /etc/sbx/bws.env   # root only: Pi's user never reads the token
 systemctl daemon-reload
-systemctl enable nftables sbx-console loom ollama pi-bridge sbx-session-gate deskbox loomship loom-propose.timer
+systemctl enable nftables sbx-console loom ollama pi-bridge sbx-session-gate deskbox loomship loom-propose.timer sbx-sync-models.timer
 
 # ---- gateway for the separate sandbox box: private link on eth1 (10.77.0.1), forwarding on. The firewall forwards
 # nothing until the console allowlist says so. A one-NIC VM simply never brings eth1 up.
@@ -319,6 +319,8 @@ systemctl daemon-reload
 
 install -m 755 "$HERE/sbx-push-tools.sh" /usr/local/sbin/sbx-push-tools   # full mode: send /opt/sbx/tools to the box
 install -m 755 "$HERE/sbx-bootstrap-serve.sh" /usr/local/sbin/sbx-bootstrap-serve   # one-time: give a new sandbox box the install verb
+install -m 755 "$HERE/sbx-sync-models.py" /usr/local/sbin/sbx-sync-models   # OpenRouter models newer than Pi's list, into models.json
+install -m 644 "$ROOT/harness/systemd/sbx-sync-models.service" "$ROOT/harness/systemd/sbx-sync-models.timer" /etc/systemd/system/
 install -m 755 "$HERE/sbx-fetch-keys.sh" /usr/local/sbin/sbx-fetch-keys   # OpenRouter key into fanout/orcat keys.json, from Bitwarden
 install -m 755 "$HERE/sbx-fetch-gate.sh" /usr/local/sbin/sbx-fetch-gate   # page/fetch gate token from Bitwarden (SBX_GATE)
 install -m 755 "$HERE/sbx-reboot-and-wait.sh" /usr/local/bin/sbx-reboot-and-wait   # full-mode SBX_RESET_CMD

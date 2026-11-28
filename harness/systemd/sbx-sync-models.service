@@ -1,0 +1,18 @@
+[Unit]
+Description=Add OpenRouter models newer than Pi's built-in list to Pi's models.json
+After=network-online.target pi-bridge.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sbx-sync-models
+# Root only to write the file as pibridge; it reads one public URL and the bridge on loopback, and sends no prompt.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pi-bridge/.pi/agent
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+TimeoutStartSec=180
