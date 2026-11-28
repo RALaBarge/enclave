@@ -35,7 +35,7 @@ button{font:inherit;border:1px solid var(--bd);background:var(--card);color:var(
 button.p{background:var(--ac);border-color:var(--ac);color:#fff}
 .mut{color:var(--mut)}.bad{color:var(--bad)}
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;font-size:12px}
-.bar select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:5px;padding:3px 6px;max-width:320px}
+.bar select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:5px;padding:3px 6px;max-width:100%}
 .bar button{padding:3px 10px}
 .stat{font-family:ui-monospace,Menlo,Consolas,monospace;color:var(--mut)}
 .retry{border:1px solid var(--bad);border-radius:6px;padding:4px 8px;margin-bottom:8px;display:flex;gap:8px;align-items:center}
@@ -170,17 +170,27 @@ const turnView = (t) => ["div", { c: "turn" + (t.tools.length ? "" : " notools")
 
 const fmtN = (n) => typeof n !== "number" ? "?" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n);
 const modelKey = (x) => x.provider + "/" + x.id;
+// Pi gives cost in dollars per million tokens: input/output. Zero both ways is free; a missing cost is not guessed.
+const money = (n) => n >= 100 ? n.toFixed(0) : n >= 1 ? n.toFixed(2).replace(/\.?0+$/, "") : n.toFixed(3).replace(/\.?0+$/, "") || "0";
+function priceOf(x) {
+  const c = x && x.cost;
+  if (!c || typeof c.input !== "number" || typeof c.output !== "number") return "";
+  return c.input === 0 && c.output === 0 ? "free" : "$" + money(c.input) + " in / $" + money(c.output) + " out per M";
+}
+const optionText = (x) => x.provider + "/" + x.id + (x.name && x.name !== x.id ? " (" + x.name + ")" : "") +
+  [priceOf(x), typeof x.contextWindow === "number" ? fmtN(x.contextWindow) + " ctx" : ""].filter(Boolean).map((t) => " · " + t).join("");
 function statLine() {
-  if (!stats) return "";
+  if (!stats) return model && priceOf(model) ? priceOf(model) : "";
   const t = stats.tokens || {}, c = stats.contextUsage;
   return "in " + fmtN(t.input) + " · out " + fmtN(t.output) + " · cache " + fmtN((t.cacheRead || 0) + (t.cacheWrite || 0)) +
     (typeof stats.cost === "number" ? " · $" + stats.cost.toFixed(stats.cost < 1 ? 4 : 2) : "") +
-    (c && typeof c.percent === "number" ? " · context " + Math.round(c.percent) + "% of " + fmtN(c.contextWindow) : "");
+    (c && typeof c.percent === "number" ? " · context " + Math.round(c.percent) + "% of " + fmtN(c.contextWindow) : "") +
+    (model && priceOf(model) ? " · " + priceOf(model) : "");
 }
 const bar = () => ["div", { c: "bar" },
   ["select", { name: "model", on: { change: "setmodel" }, k: "m" + (models ? models.length : 0) + (model ? modelKey(model) : ""), title: "model" },
     ...(models || (model ? [model] : [])).map((x, i) => ["option", { value: String(i), selected: !!model && modelKey(x) === modelKey(model) },
-      x.provider + "/" + x.id + (x.name && x.name !== x.id ? " (" + x.name + ")" : "")])],
+      optionText(x)])],
   ["select", { name: "level", on: { change: "setlevel" }, k: "l" + level, title: "thinking level" },
     ...LEVELS.map((l) => ["option", { value: l, selected: l === level }, l])],
   ["span", { c: "stat" }, statLine()],

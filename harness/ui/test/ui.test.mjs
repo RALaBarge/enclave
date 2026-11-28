@@ -176,7 +176,8 @@ test("chat bar: model list, set model and level, token and cost line, compact, a
   c.update({ type: "open", session: "s1" });
   let out = c.update({ type: "result", id: "seq", status: 200, body: [{ id: "s1", last_seq: 4 }] });
   assert.deepEqual(out.calls.map((x) => x.body.type), ["get_messages", "get_state", "get_session_stats", "get_available_models"]);
-  const models = [{ provider: "openrouter", id: "a/one", name: "One" }, { provider: "openrouter", id: "b/two", name: "Two" }];
+  const models = [{ provider: "openrouter", id: "a/one", name: "One", cost: { input: 3, output: 15 }, contextWindow: 200000 },
+    { provider: "openrouter", id: "b/two", name: "Two", cost: { input: 0, output: 0 }, contextWindow: 8000 }];
   c.update({ type: "result", id: "models", status: 200, body: { success: true, data: { models } } });
   c.update({ type: "result", id: "state", status: 200, body: { success: true, data: { model: models[0], thinkingLevel: "low", isCompacting: false } } });
   out = c.update({ type: "result", id: "stats", status: 200, body: { success: true, data: {
@@ -184,6 +185,9 @@ test("chat bar: model list, set model and level, token and cost line, compact, a
   assert.deepEqual(validate(out.view), []);
   const shown = text(out.view);
   assert.match(shown, /openrouter\/a\/one \(One\)/);
+  assert.match(shown, /\$3 in \/ \$15 out per M · 200\.0k ctx/);       // the option shows price and context
+  assert.match(shown, /openrouter\/b\/two \(Two\) · free · 8\.0k ctx/);  // zero both ways reads as free
+  assert.match(shown, /context 30% of 200\.0k · \$3 in \/ \$15 out per M/);   // the current model's price sits with the usage
   assert.match(shown, /in 50\.0k · out 10\.0k · cache 45\.0k · \$0\.4500 · context 30% of 200\.0k/);
 
   out = c.update({ type: "ui", name: "setmodel", values: { model: "1" } });
