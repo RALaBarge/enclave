@@ -169,3 +169,59 @@ test("chat keeps only the latest 200 turns", async () => {
   assert.equal(v.split('"you"').length - 1, 200);
   assert.ok(v.includes("p299") && !v.includes('"p99"'));
 });
+
+test("chat bar: model list, set model and level, token and cost line, compact, and stopping a retry", async () => {
+  const c = await load("chat.js");
+  const text = (v) => JSON.stringify(v);
+  c.update({ type: "open", session: "s1" });
+  let out = c.update({ type: "result", id: "seq", status: 200, body: [{ id: "s1", last_seq: 4 }] });
+  assert.deepEqual(out.calls.map((x) => x.body.type), ["get_messages", "get_state", "get_session_stats", "get_available_models"]);
+  const models = [{ provider: "openrouter", id: "a/one", name: "One" }, { provider: "openrouter", id: "b/two", name: "Two" }];
+  c.update({ type: "result", id: "models", status: 200, body: { success: true, data: { models } } });
+  c.update({ type: "result", id: "state", status: 200, body: { success: true, data: { model: models[0], thinkingLevel: "low", isCompacting: false } } });
+  out = c.update({ type: "result", id: "stats", status: 200, body: { success: true, data: {
+    tokens: { input: 50000, output: 10000, cacheRead: 40000, cacheWrite: 5000 }, cost: 0.45, contextUsage: { tokens: 60000, contextWindow: 200000, percent: 30 } } } });
+  assert.deepEqual(validate(out.view), []);
+  const shown = text(out.view);
+  assert.match(shown, /openrouter\/a\/one \(One\)/);
+  assert.match(shown, /in 50\.0k · out 10\.0k · cache 45\.0k · \$0\.4500 · context 30% of 200\.0k/);
+
+  out = c.update({ type: "ui", name: "setmodel", values: { model: "1" } });
+  assert.deepEqual(out.calls[0].body, { type: "set_model", provider: "openrouter", modelId: "b/two" });
+  out = c.update({ type: "ui", name: "setmodel", values: { model: "99" } });         // not in the list: nothing is sent
+  assert.deepEqual(out, {});
+  out = c.update({ type: "ui", name: "setlevel", values: { level: "high" } });
+  assert.deepEqual(out.calls[0].body, { type: "set_thinking_level", level: "high" });
+  assert.deepEqual(c.update({ type: "ui", name: "setlevel", values: { level: "bogus" } }), {});   // only Pi's own levels go out
+
+  out = c.update({ type: "ui", name: "compact", values: {} });
+  assert.equal(out.calls[0].body.type, "compact");
+  assert.match(out.calls[0].path, /timeout=300/);
+  assert.match(text(out.view), /Compacting/);
+  out = c.update({ type: "result", id: "compact", status: 200, body: { success: true, data: { tokensBefore: 150000, estimatedTokensAfter: 32000 } } });
+  assert.deepEqual(out.calls.map((x) => x.body.type), ["get_state", "get_session_stats"]);
+  assert.match(text(out.view), /compacted: 150\.0k → ~32\.0k tokens/);
+
+  out = c.update({ type: "event", stream: "events", seq: 5, data: { type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 2000, errorMessage: "529 overloaded" } });
+  assert.match(text(out.view), /retrying 1\/3 in 2s: 529 overloaded/);
+  assert.deepEqual(validate(out.view), []);
+  out = c.update({ type: "ui", name: "abortretry", values: {} });
+  assert.equal(out.calls[0].body.type, "abort_retry");
+  assert.doesNotMatch(text(out.view), /retrying/);
+
+  out = c.update({ type: "event", stream: "events", seq: 6, data: { type: "auto_retry_start", attempt: 3, maxAttempts: 3, delayMs: 0, errorMessage: "x" } });
+  out = c.update({ type: "event", stream: "events", seq: 7, data: { type: "auto_retry_end", success: false, finalError: "529 overloaded" } });
+  assert.match(text(out.view), /gave up retrying: 529 overloaded/);
+  assert.doesNotMatch(text(out.view), /retry"/);
+
+  out = c.update({ type: "event", stream: "events", seq: 8, data: { type: "agent_settled" } });
+  assert.deepEqual(out.calls.map((x) => x.body.type), ["get_state", "get_session_stats"]);   // the numbers follow every turn
+});
+
+test("chat bar: opening another session forgets the last one's model and numbers", async () => {
+  const c = await load("chat.js");
+  c.update({ type: "open", session: "s1" });
+  c.update({ type: "result", id: "stats", status: 200, body: { success: true, data: { tokens: { input: 1 }, cost: 9 } } });
+  const out = c.update({ type: "open", session: "s2" });
+  assert.doesNotMatch(JSON.stringify(out.view), /\$9/);
+});

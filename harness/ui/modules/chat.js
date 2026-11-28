@@ -2,7 +2,8 @@
 // in the main column, each tool call as a card in the side column with its request and result, numbered like the
 // marker where the model made the call. Opening a session reads its last event number, loads get_messages, then
 // streams the events after that number, so nothing is drawn twice. Deltas draw the live message; its message_end replaces
-// them with the message as Pi settled it.
+// them with the message as Pi settled it. A bar above the log shows and sets the model and thinking level, shows tokens,
+// cost and context use, compacts the context on request, and shows an auto-retry with a way to stop it.
 export const spec = { id: "chat", title: "Chat", order: 2, allow: ["/sessions"] };
 
 export const css = `
@@ -33,10 +34,17 @@ textarea{flex:1;font:inherit;color:var(--fg);background:var(--bg);border:1px sol
 button{font:inherit;border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:5px;padding:6px 12px;cursor:pointer}
 button.p{background:var(--ac);border-color:var(--ac);color:#fff}
 .mut{color:var(--mut)}.bad{color:var(--bad)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;font-size:12px}
+.bar select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:5px;padding:3px 6px;max-width:320px}
+.bar button{padding:3px 10px}
+.stat{font-family:ui-monospace,Menlo,Consolas,monospace;color:var(--mut)}
+.retry{border:1px solid var(--bad);border-radius:6px;padding:4px 8px;margin-bottom:8px;display:flex;gap:8px;align-items:center}
 `;
 
 const MAX_TURNS = 200, MAX_RESULT = 20000;
 let sid = null, seq = 0, turns = [], cur = null, busy = false, err = "", sent = 0;
+let model = null, models = null, level = "", stats = null, compacting = false, retry = null;
+const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 const blocks = (m) => !m ? [] : typeof m.content === "string" ? [{ type: "text", text: m.content }]
   : Array.isArray(m.content) ? m.content : typeof m.text === "string" ? [{ type: "text", text: m.text }] : [];
@@ -101,7 +109,7 @@ function delta(d) {
 function onEvent(ev) {
   const t = ev.type, m = ev.message;
   if (t === "agent_start") busy = true;
-  else if (t === "agent_settled" || t === "agent_end") { busy = false; cur = null; }
+  else if (t === "agent_settled" || t === "agent_end") { busy = false; cur = null; retry = null; }
   else if (t === "message_start" && m && m.role === "assistant") { const tr = last(); cur = { turn: tr, start: tr.parts.length, idx: {} }; }
   else if (t === "message_update" && ev.assistantMessageEvent) delta(ev.assistantMessageEvent);
   else if (t === "message_end" && m) {
@@ -123,7 +131,11 @@ function onEvent(ev) {
     c.status = ev.isError ? "error" : "ok";
     c.ms = typeof ev.durationMs === "number" ? ev.durationMs : null;
     if (r) c.result = r.slice(0, MAX_RESULT);
-  } else if (t === "extension_ui_request") last().parts.push({ k: "note", text: "extension asks: " + (ev.title || ev.method || "?") });
+  } else if (t === "auto_retry_start") retry = { attempt: ev.attempt, max: ev.maxAttempts, delayMs: ev.delayMs, error: String(ev.errorMessage || "").slice(0, 200) };
+  else if (t === "auto_retry_end") { retry = null; if (ev.success === false) err = "gave up retrying: " + String(ev.finalError || "").slice(0, 300); }
+  else if (t === "compaction_start") compacting = true;
+  else if (t === "compaction_end") { compacting = false; last().parts.push({ k: "note", text: "context compacted" }); }
+  else if (t === "extension_ui_request") last().parts.push({ k: "note", text: "extension asks: " + (ev.title || ev.method || "?") });
 }
 
 // details elements carry `open` only when built, so a box the user opens or closes stays that way across updates.
@@ -156,8 +168,30 @@ const turnView = (t) => ["div", { c: "turn" + (t.tools.length ? "" : " notools")
     ...chips(t)],
   t.tools.length ? ["div", { c: "side" }, ...t.tools.map(card)] : ""];
 
+const fmtN = (n) => typeof n !== "number" ? "?" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n);
+const modelKey = (x) => x.provider + "/" + x.id;
+function statLine() {
+  if (!stats) return "";
+  const t = stats.tokens || {}, c = stats.contextUsage;
+  return "in " + fmtN(t.input) + " · out " + fmtN(t.output) + " · cache " + fmtN((t.cacheRead || 0) + (t.cacheWrite || 0)) +
+    (typeof stats.cost === "number" ? " · $" + stats.cost.toFixed(stats.cost < 1 ? 4 : 2) : "") +
+    (c && typeof c.percent === "number" ? " · context " + Math.round(c.percent) + "% of " + fmtN(c.contextWindow) : "");
+}
+const bar = () => ["div", { c: "bar" },
+  ["select", { name: "model", on: { change: "setmodel" }, k: "m" + (models ? models.length : 0) + (model ? modelKey(model) : ""), title: "model" },
+    ...(models || (model ? [model] : [])).map((x, i) => ["option", { value: String(i), selected: !!model && modelKey(x) === modelKey(model) },
+      x.provider + "/" + x.id + (x.name && x.name !== x.id ? " (" + x.name + ")" : "")])],
+  ["select", { name: "level", on: { change: "setlevel" }, k: "l" + level, title: "thinking level" },
+    ...LEVELS.map((l) => ["option", { value: l, selected: l === level }, l])],
+  ["span", { c: "stat" }, statLine()],
+  ["button", { on: "compact", disabled: busy || compacting || !sid, title: "summarize older turns to free context" }, compacting ? "Compacting..." : "Compact"]];
+const retryBox = () => !retry ? "" : ["div", { c: "retry" },
+  ["span", {}, "retrying " + retry.attempt + "/" + retry.max + (retry.delayMs ? " in " + Math.ceil(retry.delayMs / 1000) + "s" : "") + ": " + (retry.error || "provider error")],
+  ["button", { on: "abortretry" }, "Stop retrying"]];
+
 // `k` is a key: when it changes the engine builds a fresh element, which is how the box is cleared after a send.
 const view = () => !sid ? ["div", { c: "mut" }, "Open a session from the Sessions tab."] : ["div", {},
+  bar(), retryBox(),
   ["div", { c: "log" }, ...turns.map(turnView), busy ? ["div", { c: "mut" }, "working..."] : ""],
   err ? ["div", { c: "bad" }, err] : "",
   ["div", { c: "row" },
@@ -165,13 +199,14 @@ const view = () => !sid ? ["div", { c: "mut" }, "Open a session from the Session
     ["button", { c: "p", on: "send" }, "Send"],
     ["button", { on: "abort", disabled: !busy }, "Stop"]]];
 
-const cmd = (id, body) => ({ id, method: "POST", path: "/sessions/" + sid + "/command", body });
+const cmd = (id, body, timeout) => ({ id, method: "POST", path: "/sessions/" + sid + "/command" + (timeout ? "?timeout=" + timeout : ""), body });
+const refresh = () => [cmd("state", { type: "get_state" }), cmd("stats", { type: "get_session_stats" })];
 
 export function update(m) {
   if (m.type === "init") return { view: view() };
   if (m.type === "open") {
     const prev = sid ? [{ id: "events", close: true }] : [];
-    sid = m.session; turns = []; cur = null; busy = false; err = "";
+    sid = m.session; turns = []; cur = null; busy = false; err = ""; model = null; models = null; level = ""; stats = null; compacting = false; retry = null;
     return { streams: prev, calls: [{ id: "seq", method: "GET", path: "/sessions" }], view: view() };
   }
   if (m.type === "result") {
@@ -179,9 +214,16 @@ export function update(m) {
       const s = m.status === 200 && Array.isArray(m.body) ? m.body.find((x) => x.id === sid) : null;
       if (!s) { err = "session " + sid + " not found"; return { view: view() }; }
       seq = s.last_seq || 0;
-      return { calls: [cmd("history", { type: "get_messages" })] };
+      return { calls: [cmd("history", { type: "get_messages" }), ...refresh(), cmd("models", { type: "get_available_models" })] };
     }
     const out = { view: view() };
+    const ok = m.status === 200 && m.body && m.body.success, d = ok ? m.body.data : null;
+    if (m.id === "state" && d) { model = d.model || model; level = d.thinkingLevel || level; compacting = !!d.isCompacting; }
+    if (m.id === "stats" && d) stats = d;
+    if (m.id === "models" && d && Array.isArray(d.models)) models = d.models.slice(0, 500);
+    if (m.id === "setmodel" && d) { model = d; out.calls = refresh(); }
+    if (m.id === "setlevel" && ok) out.calls = refresh();
+    if (m.id === "compact") { compacting = false; if (ok) { last().parts.push({ k: "note", text: "compacted: " + fmtN(d && d.tokensBefore) + " → ~" + fmtN(d && d.estimatedTokensAfter) + " tokens" }); out.calls = refresh(); } }
     if (m.id === "history") {
       if (m.status === 200 && m.body && m.body.success) { turns = []; cur = null; for (const x of m.body.data.messages || []) addMessage(x); }
       out.streams = [{ id: "events", path: "/sessions/" + sid + "/events?since=" + seq }];
@@ -190,9 +232,20 @@ export function update(m) {
     out.view = view();
     return out;
   }
-  if (m.type === "event" && m.stream === "events") { onEvent(m.data); return { view: view() }; }
+  if (m.type === "event" && m.stream === "events") {
+    onEvent(m.data);
+    const settled = m.data && (m.data.type === "agent_settled" || m.data.type === "agent_end" || m.data.type === "compaction_end");
+    return settled ? { view: view(), calls: refresh() } : { view: view() };
+  }
   if (m.type !== "ui" || !sid) return {};
   if (m.name === "abort") return { calls: [cmd("abort", { type: "abort" })] };
+  if (m.name === "abortretry") { retry = null; return { view: view(), calls: [cmd("abortretry", { type: "abort_retry" })] }; }
+  if (m.name === "compact") { compacting = true; err = ""; return { view: view(), calls: [cmd("compact", { type: "compact" }, 300)] }; }
+  if (m.name === "setlevel") return LEVELS.includes(m.values.level) ? { calls: [cmd("setlevel", { type: "set_thinking_level", level: m.values.level })] } : {};
+  if (m.name === "setmodel") {
+    const x = models && models[Number(m.values.model)];
+    return x ? { calls: [cmd("setmodel", { type: "set_model", provider: x.provider, modelId: x.id })] } : {};
+  }
   const text = (m.values.prompt || "").trim();
   if (m.name !== "send" || !text) return {};
   newTurn(text).pending = true; cur = null; busy = true; err = ""; sent++;
