@@ -170,15 +170,17 @@ const turnView = (t) => ["div", { c: "turn" + (t.tools.length ? "" : " notools")
 
 const fmtN = (n) => typeof n !== "number" ? "?" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n);
 const modelKey = (x) => x.provider + "/" + x.id;
-// Pi gives cost in dollars per million tokens: input/output. Zero both ways is free; a missing cost is not guessed.
+// Pi gives cost in dollars per million tokens: "$in / $out". Zero both ways is free; a missing cost is not guessed.
+// A context window reads as "1M context" or "200k context".
+const ctxText = (n) => (n >= 1e6 ? +(n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n)) + " context";
 const money = (n) => n >= 100 ? n.toFixed(0) : n >= 1 ? n.toFixed(2).replace(/\.?0+$/, "") : n.toFixed(3).replace(/\.?0+$/, "") || "0";
 function priceOf(x) {
   const c = x && x.cost;
   if (!c || typeof c.input !== "number" || typeof c.output !== "number") return "";
-  return c.input === 0 && c.output === 0 ? "free" : "$" + money(c.input) + " in / $" + money(c.output) + " out per M";
+  return c.input === 0 && c.output === 0 ? "free" : "$" + money(c.input) + " / $" + money(c.output);
 }
 const optionText = (x) => x.provider + "/" + x.id + (x.name && x.name !== x.id ? " (" + x.name + ")" : "") +
-  [priceOf(x), typeof x.contextWindow === "number" ? fmtN(x.contextWindow) + " ctx" : ""].filter(Boolean).map((t) => " · " + t).join("");
+  [priceOf(x), typeof x.contextWindow === "number" ? ctxText(x.contextWindow) : ""].filter(Boolean).map((t) => " · " + t).join("");
 function statLine() {
   if (!stats) return model && priceOf(model) ? priceOf(model) : "";
   const t = stats.tokens || {}, c = stats.contextUsage;
@@ -188,7 +190,7 @@ function statLine() {
     (model && priceOf(model) ? " · " + priceOf(model) : "");
 }
 const bar = () => ["div", { c: "bar" },
-  ["select", { name: "model", on: { change: "setmodel" }, k: "m" + (models ? models.length : 0) + (model ? modelKey(model) : ""), title: "model" },
+  ["select", { name: "model", on: { change: "setmodel" }, k: "m" + (models ? models.length : 0) + (model ? modelKey(model) : ""), title: "model · dollars per million tokens, input / output" },
     ...(models || (model ? [model] : [])).map((x, i) => ["option", { value: String(i), selected: !!model && modelKey(x) === modelKey(model) },
       optionText(x)])],
   ["select", { name: "level", on: { change: "setlevel" }, k: "l" + level, title: "thinking level" },

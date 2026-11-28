@@ -185,9 +185,10 @@ test("chat bar: model list, set model and level, token and cost line, compact, a
   assert.deepEqual(validate(out.view), []);
   const shown = text(out.view);
   assert.match(shown, /openrouter\/a\/one \(One\)/);
-  assert.match(shown, /\$3 in \/ \$15 out per M · 200\.0k ctx/);       // the option shows price and context
-  assert.match(shown, /openrouter\/b\/two \(Two\) · free · 8\.0k ctx/);  // zero both ways reads as free
-  assert.match(shown, /context 30% of 200\.0k · \$3 in \/ \$15 out per M/);   // the current model's price sits with the usage
+  assert.match(shown, /openrouter\/a\/one \(One\) · \$3 \/ \$15 · 200k context/);   // the option shows price and context
+  assert.match(shown, /openrouter\/b\/two \(Two\) · free · 8k context/);  // zero both ways reads as free
+  assert.doesNotMatch(shown, /per M|out per/);
+  assert.match(shown, /context 30% of 200\.0k · \$3 \/ \$15/);   // the current model's price sits with the usage
   assert.match(shown, /in 50\.0k · out 10\.0k · cache 45\.0k · \$0\.4500 · context 30% of 200\.0k/);
 
   out = c.update({ type: "ui", name: "setmodel", values: { model: "1" } });
