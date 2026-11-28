@@ -139,7 +139,7 @@ loginctl enable-linger deskbox
 # ---- Pi: build from pinned commit ----
 bash "$HERE/build-pi.sh"
 
-# ---- sbx bridge: broker + console + firewall (lite mode, per console/README.md) ----
+# ---- sbx bridge: broker + console + firewall (per console/README.md) ----
 id sbxconsole &>/dev/null || useradd --system --home /nonexistent --shell /usr/sbin/nologin sbxconsole
 id sbxbroker  &>/dev/null || useradd --system --home /nonexistent --shell /usr/sbin/nologin sbxbroker
 install -d -o sbxconsole -g sbxconsole /etc/sbxfw
@@ -287,10 +287,9 @@ if [ -d /opt/deskbox/tools/memq ]; then
   install -m 0600 -o deskbox -g deskbox /etc/loom/memq.token /opt/deskbox/tools/memq/memq.token
 fi
 install -m 755 "$HERE/smoke-test.sh" /usr/local/sbin/sbx-smoke-test
-install -m 755 "$HERE/sbx-mode.sh" /usr/local/sbin/sbx-mode
 install -m 755 "$HERE/sbx-regen-hostkeys.sh" /usr/local/sbin/sbx-regen-hostkeys
 [ -f /etc/sbx/broker.env ] || install -m 640 "$ROOT/harness/broker/broker.env.example" /etc/sbx/broker.env
-chgrp sbxconsole /etc/sbx/broker.env; chmod 0640 /etc/sbx/broker.env   # console reads it, only sbx-mode/provisioning write
+chgrp sbxconsole /etc/sbx/broker.env; chmod 0640 /etc/sbx/broker.env   # console reads it, only provisioning writes
 runuser -u sbxconsole -- env SBXC_ETC=/etc/sbxfw SBX_COMMON=/opt/sbx-console/common python3 /opt/sbx-console/sbx_console.py --init
 # The tighten-only token belongs to sbx-session-gate, which is the only thing that may call /api/fw/lockdown. It is NOT
 # readable by pibridge: pibridge is in sbxgatecall (the socket), never in sbxgate (the token). The bridge asks the gate over
@@ -320,7 +319,8 @@ systemctl daemon-reload
 
 install -m 755 "$HERE/sbx-push-tools.sh" /usr/local/sbin/sbx-push-tools   # full mode: send /opt/sbx/tools to the box
 install -m 755 "$HERE/sbx-bootstrap-serve.sh" /usr/local/sbin/sbx-bootstrap-serve   # one-time: give a new sandbox box the install verb
+install -m 755 "$HERE/sbx-fetch-keys.sh" /usr/local/sbin/sbx-fetch-keys   # OpenRouter key into fanout/orcat keys.json, from Bitwarden
 install -m 755 "$HERE/sbx-fetch-gate.sh" /usr/local/sbin/sbx-fetch-gate   # page/fetch gate token from Bitwarden (SBX_GATE)
 install -m 755 "$HERE/sbx-reboot-and-wait.sh" /usr/local/bin/sbx-reboot-and-wait   # full-mode SBX_RESET_CMD
-bash "$HERE/setup-lite.sh"      # sbx user + forced-command key + loopback sshd + broker env + first-boot banner
+bash "$HERE/setup-core.sh"      # broker key + pinned box host key + broker env + loopback sshd
 echo "Provisioned. Run: bash image/smoke-test.sh"

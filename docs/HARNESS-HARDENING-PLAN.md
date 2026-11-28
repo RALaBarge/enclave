@@ -41,7 +41,7 @@ Ordered by severity. "Model-reachable" means a backdoored model can trigger it t
 | # | Finding | Where | Model-reachable |
 |---|---|---|---|
 | F1 | Pi's built-in tools (read, bash, edit, write, ...) are enabled and run in the core, which holds the model keys in its environment and has open egress (`output policy accept`). Admission item 1 is unverified; the unit passes no Pi arguments. | `harness/systemd/pi-bridge.service`, `docs/HARNESS-ADMISSION.md` §2 item 1 | Yes, directly. This is the article's attack as written. |
-| F2 | pi-bridge forwards **any** RPC command type to Pi. Pi's RPC mode has `bash`, which runs a shell in the session cwd as `pibridge` with the keys in its environment. `--no-tools` does not disable it. `export_html` writes to a caller-chosen `outputPath`, and `switch_session` opens a caller-chosen `sessionPath`. | `harness/bridge/server.py` (`/sessions/<id>/command`, around line 782); Pi `packages/coding-agent/src/modes/rpc/rpc-mode.ts` (`case "bash"`) | No, but any local process on the core can use it (the bridge is loopback-only with no login), as can a compromised UI page or a lite-mode net tool. |
+| F2 | pi-bridge forwards **any** RPC command type to Pi. Pi's RPC mode has `bash`, which runs a shell in the session cwd as `pibridge` with the keys in its environment. `--no-tools` does not disable it. `export_html` writes to a caller-chosen `outputPath`, and `switch_session` opens a caller-chosen `sessionPath`. | `harness/bridge/server.py` (`/sessions/<id>/command`, around line 782); Pi `packages/coding-agent/src/modes/rpc/rpc-mode.ts` (`case "bash"`) | No, but any local process on the core can use it (the bridge is loopback-only with no login), as can a compromised UI page. |
 | F3 | Pi loads more than built-in tools: built-in extensions (`codemode` executes code, plus `mcp`, `tool-search`, `llama.cpp`), discovered extensions, MCP servers, skills, prompt templates, project-local `.pi/` files from the session cwd (uploads land there), and `AGENTS.md`/`CLAUDE.md` from the cwd. | Pi CLI (`--no-extensions`, `--no-mcp`, `--no-skills`, `--no-approve`, `--no-context-files`) | Partly: a file planted in the cwd can add tools or instructions. |
 | F4 | There is no Pi-to-DeskBox wiring yet. `harness/toolsadapter/desk_tools.py` generates tool definitions, but no Pi extension registers them. Today Pi has only its built-ins. | `harness/toolsadapter/` | n/a (missing piece) |
 | F5 | The `rsync` tool limits *hosts* but not remote *paths*, and the model sets `apply: true` itself. It can write e.g. `/home/ryan/.ssh/authorized_keys` on any allowlisted host (review finding C). | `sbx/tools/rsync/` | Yes. Closed by removing the tool. |
@@ -50,7 +50,7 @@ Ordered by severity. "Model-reachable" means a backdoored model can trigger it t
 | F8 | The trigger can arrive through any context, not just the user's prompt: tool results, files posted to the desk, uploads, `AGENTS.md` in the cwd, and peer messages. `peers.py` wraps peer text as data, which helps against prompt injection but not against a trigger trained into the weights. | `harness/bridge/peers.py`, file endpoints | Delivery route for every other finding. |
 | F9 | Loom stores settled turns. A turn containing the trigger can be fed back into later sessions and fire every time. | `--loom-url` logging, Loom recall | Yes, as persistence. |
 | F10 | Dropped sandbox traffic is logged; **allowed** traffic is not. The article's exfiltration goes to an allowed host, so the current logs would not show it. | console nftables | Detection gap. |
-| F11 | Lite mode (one VM) puts a net tool in the core's namespace, where it can reach the bridge (no login; sessions, files, and F2's `bash`), Loom and the desk. | `image/setup-lite.sh`, HARNESS-ADMISSION §3 | Yes, if lite mode is used. It is tabled. |
+| F11 | Lite mode (one VM) put a net tool in the core's namespace, where it could reach the bridge, Loom and the desk. | | **Resolved:** lite mode is removed; the sandbox is always a separate box (`image/setup-core.sh`). |
 | F12 | Model provenance is not pinned. The keys are for OpenRouter and Requesty, which also host community fine-tunes, and the repo pins no model. Local models: `mlx-community/*` on the M1 are third-party conversions; `LFM2.5-24B-A2B-Q4_K_M.gguf` and `gpt-oss-20b-MXFP4.gguf` on win11 have no recorded source. Ornith (a third-party continued-training of Qwen3.5 with tool calling, the article's exact risk class) is deleted. | `image/manifest.env`, Pi config | Delivery route. |
 
 ## Plan
@@ -183,8 +183,7 @@ read the same stream later; the log doesn't wait for it. This is the boundary lo
 
 ### 10. Lite mode (F11)
 
-Keep it tabled. If it comes back, the bridge first needs a credential (unix socket with group access, or a token) instead of
-open loopback, and net tools stay off in lite mode.
+Resolved by removing lite mode: the sandbox is always a separate box. A local sandbox (`SBX_HOST` empty or loopback) is unsupported and the console warns.
 
 ## Order of work
 

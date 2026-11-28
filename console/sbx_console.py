@@ -51,7 +51,7 @@ E = os.environ.get
 ETC = E("SBXC_ETC", "/etc/sbxfw")
 TOOLLIST = E("SBX_TOOLLIST", "/etc/sbx/tools.list")
 BROKER_ENV = E("SBXC_BROKER_ENV", "/etc/sbx/broker.env")
-SBX_TOOLS = E("SBXC_SBX_TOOLS", "/opt/sbx/tools")              # sandbox-side tools (lite mode)
+SBX_TOOLS = E("SBXC_SBX_TOOLS", "/opt/sbx/tools")              # sandbox-side tools
 HARNESS_TOOLS = E("SBXC_HARNESS_TOOLS", "/opt/deskbox/tools")  # where agent-desk finds <name>-sbx
 LISTEN = E("SBXC_LISTEN", "127.0.0.1")
 PORT = int(E("SBXC_PORT", "8787"))
@@ -787,7 +787,7 @@ def tool_timeout(name, t):
 
 # ------------------------------------------------------------------ settings
 
-# The reset command belongs to sbx-mode (box: reboot the sandbox box; lite: none) and is shown here, not set. What the
+# The reset command belongs to provisioning (setup-core.sh: reboot the sandbox box) and is shown here, not set. What the
 # console owns is the switch for the routine reset after each job: a flag file in its own directory that the broker
 # checks per job. It cannot pick a different command, and the broker never lets it skip the retry of a failed reset.
 RESET_OFF = os.path.join(ETC, "reset-off")
@@ -825,10 +825,11 @@ def _read_env():
 
 
 def get_mode():
-    """lite when the broker runs jobs on this host, full when SBX_HOST names a separate box. sbx-mode sets SBX_HOST;
-    the console only reports what the broker will do."""
+    """full when SBX_HOST names a separate box; local when it is empty or loopback, which means jobs would run on this
+    machine. Provisioning sets SBX_HOST and the console only reports what the broker will do; local is not a supported
+    setup, and the UI says so."""
     vals, _ = _read_env()
-    return "lite" if vals.get("SBX_HOST", "").strip() in ("", "127.0.0.1", "localhost", "::1") else "full"
+    return "local" if vals.get("SBX_HOST", "").strip() in ("", "127.0.0.1", "localhost", "::1") else "full"
 
 
 def settings_get():

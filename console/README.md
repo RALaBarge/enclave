@@ -1,7 +1,7 @@
 # sbx-console (Enclave console)
 
 Local control panel for Enclave's sandbox gateway: **Firewall** (nftables gateway for the sandbox's traffic),
-**Tools** (health of what's in `tools.list`, enable/disable, timeouts; the network flag is shown, and set only by editing `tools.list`) and **Settings** (read-only broker env, lite/full mode, reset switch).
+**Tools** (health of what's in `tools.list`, enable/disable, timeouts; the network flag is shown, and set only by editing `tools.list`) and **Settings** (read-only broker env, mode, reset switch).
 Stdlib Python, one static page, no framework. Binds `127.0.0.1:8787`; every API call needs the bearer token.
 
 Tools are deliberately **not** installable from the UI. Adding one means writing sandbox code and a contract in
@@ -12,8 +12,7 @@ The Tools tab shows the stub hash to pin.
 
 A VM limits the damage a misbehaving agent or tool can do. It does not make it safe: a VM escape lands on the host.
 The strongest setup puts the **sandbox on its own device that knows only the core's address**. The core is that
-device's gateway and decides what its traffic may reach. Lite mode (one VM, one kernel) is the convenient option, not
-the locked-down one. Keep the firewall in default-deny. The UI shows this warning on first launch.
+device's gateway and decides what its traffic may reach. Keep the firewall in default-deny.
 
 Rules live in two profiles (`session`, `build`), each with an allow list and a block list (blocks win). Rule edits and profile switches apply
 instantly and are saved at once; only management-access changes keep the 60 s confirm. A build profile can carry a timer after which the console
@@ -21,16 +20,14 @@ switches back to session.
 
 Status: implemented and verified. The allowlist applies to the forward chain for the sandbox interface (`sbx_ifaces`, default `eth1`),
 DNS from the sandbox is redirected to the first resolver you list, sandbox traffic is masqueraded, and the core's own output is open.
-`console/test_netns.sh` proves the rules on a real kernel in throwaway namespaces; `image/smoke-test*.sh` prove them on two VMs.
+`console/test_netns.sh` proves the rules on a real kernel in throwaway namespaces; `image/smoke-test*.sh` prove them on the two machines.
 
-## Modes
+## Modes (the console reports `full` or `local`)
 
-- **Lite (default):** sandbox runs in this VM; each tool in its own `bwrap` (no network unless its `tools.list` line says `net`,
-  fresh tmpfs per job).
-  Set `SBX_HOST=127.0.0.1` and run `sshd` locally with the forced-command key (see the main setup).
-- **Full:** `SBX_HOST` points at a separate physical box. The broker key is forced through `sbx-channel`, which runs
+- **full:** `SBX_HOST` points at the separate sandbox box (10.77.0.2). The broker key is forced through `sbx-channel`, which runs
   `sbx-run`, `reset` and `install`; `sbx-push-tools` sends `tools.list`, `toollist.py`, `sbx-run` and the tools, including
   the page/fetch gate token.
+- **local:** `SBX_HOST` empty or loopback. Unsupported: the console shows a warning.
 
 ## Install (Debian 13)
 
@@ -46,7 +43,7 @@ sudo install -m 644 console/sbx-console.service /etc/systemd/system/
 sudo -u sbxconsole SBXC_ETC=/etc/sbxfw python3 /opt/sbx-console/sbx_console.py --init   # token + default-deny ruleset
 sudo chgrp sbxconsole /etc/sbx/tools.list /etc/sbx/broker.env
 sudo chmod 0664 /etc/sbx/tools.list      # the Tools tab writes it
-sudo chmod 0640 /etc/sbx/broker.env      # the Settings tab only reads it; sbx-mode owns the file
+sudo chmod 0640 /etc/sbx/broker.env      # the Settings tab only reads it; `image/setup-core.sh` owns the file
 sudo systemctl enable --now nftables sbx-console
 sudo cat /etc/sbxfw/token      # paste into the page at http://127.0.0.1:8787
 ```
@@ -59,8 +56,8 @@ Only confirmed rules are saved to `/etc/sbxfw/ruleset.nft`, which `nftables.serv
 
 - Hostnames are resolved when you apply. CDN hosts rotate IPs; re-apply if a service stops working.
 - The revert timer lives in the console process. If it crashes mid-window, the unconfirmed rules stay until reboot.
-- If the VM has no `systemd-journal` access the blocked-attempts list is empty (the unit adds the group).
-- Reset hooks (`sbx-vm-revert`, `sbx-reboot-and-wait`) are not shipped; lite mode doesn't need one.
+- If the core has no `systemd-journal` access the blocked-attempts list is empty (the unit adds the group).
+- The shipped reset hook is `sbx-reboot-and-wait` (about 65 s, 63 s of it the box rebooting).
 
 ## Tests
 

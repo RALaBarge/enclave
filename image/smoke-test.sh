@@ -3,7 +3,6 @@
 #   sudo bash smoke-test.sh [--quick]
 # Prints PASS / FAIL / SKIP per check. Exits 1 if any check FAILs, 0 otherwise.
 # --quick skips the core-egress probe and the end-to-end greet call.
-# Works in both modes: lite (sandbox inside this VM) and box (separate sandbox VM at 10.77.0.2; see `sbx-mode`).
 set -uo pipefail
 
 QUICK=0
@@ -30,14 +29,11 @@ check_root() {
   else fail root "must run as root (sudo bash smoke-test.sh)"; exit 1; fi
 }
 
-MODE=$(/usr/local/sbin/sbx-mode 2>/dev/null || echo lite)
-
 check_mode() {
-  case "$MODE" in
-    lite) pass mode "lite (sandbox in this VM)" ;;
-    box)  pass mode "box (separate sandbox at 10.77.0.2)" ;;
-    *)    fail mode "$MODE (want lite or box)" ;;
-  esac
+  local host
+  host=$(sed -n 's/^SBX_HOST=//p' /etc/sbx/broker.env 2>/dev/null | head -1)
+  if [ "$host" = 10.77.0.2 ]; then pass mode "sandbox box at 10.77.0.2"
+  else fail mode "SBX_HOST is '${host:-unset}' (want 10.77.0.2, the separate sandbox box)"; fi
 }
 
 check_units() {
@@ -47,7 +43,7 @@ check_units() {
     if [ "$state" = active ]; then pass "unit:$u" "active"
     else fail "unit:$u" "state=${state:-unknown}"; fi
   done
-  # sshd runs in both modes: loopback only (the listeners check), the operator's way in through tailscale serve.
+  # sshd runs loopback only (the listeners check), the operator's way in through tailscale serve.
   state=$(systemctl is-active ssh 2>/dev/null)
   if [ "$state" = active ]; then pass "unit:ssh" "active"
   else fail "unit:ssh" "state=${state:-unknown}"; fi
@@ -392,7 +388,8 @@ check_console_files() {
   pass console-files "tools.list 664 root:sbxconsole; broker.env 640 root:sbxconsole; bridge cannot read it"
 }
 
-# page/fetch gate token: when present, only root and the sbx group (the jobs) may read it, never pibridge.
+# page/fetch gate token (the core's staging copy; sbx-push-tools sends it to the box): when present, only root and the
+# sbx group (no account on the core is in it) may read it, never pibridge.
 check_gate_files() {
   n=0
   for f in /opt/sbx/tools/page/gate /opt/sbx/tools/fetch/gate; do
@@ -400,8 +397,6 @@ check_gate_files() {
     n=$((n + 1))
     m=$(stat -c '%a %U %G' "$f")
     if [ "$m" != "640 root sbx" ]; then fail gate-files "$f is $m (want 640 root sbx)"; return; fi
-    runuser -u sbx -- test -r "$f" 2>/dev/null \
-      || { fail gate-files "sbx cannot read $f"; return; }
     if runuser -u pibridge -- test -r "$f" 2>/dev/null; then fail gate-files "pibridge can read $f"; return; fi
   done
   if [ "$n" = 0 ]; then pass gate-files "no gate files (SBX_GATE not set; page and fetch fail until it is)"

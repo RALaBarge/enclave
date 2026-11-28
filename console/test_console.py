@@ -507,7 +507,7 @@ class Tools(unittest.TestCase):
 
 class Settings(unittest.TestCase):
     def test_mode_is_what_the_broker_does_and_nothing_sets_it(self):
-        for host, mode in (("10.77.0.2", "full"), ("127.0.0.1", "lite"), ("localhost", "lite"), ("", "lite")):
+        for host, mode in (("10.77.0.2", "full"), ("127.0.0.1", "local"), ("localhost", "local"), ("", "local")):
             open(c.BROKER_ENV, "w").write("# keep me\nSBX_HOST=%s\nSBX_KEY=/etc/sbx/id_ed25519\n" % host)
             self.assertEqual(c.get_mode(), mode, host)
             self.assertEqual(c.settings_get()["broker"]["SBX_HOST"], host)

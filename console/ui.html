@@ -36,10 +36,8 @@ pre.src{margin:4px 0 10px;max-height:420px;overflow:auto;background:var(--bg);bo
 .jobs{max-height:480px;overflow:auto}tr.job td{cursor:pointer}tr.job td:first-child{white-space:nowrap}tr.job:hover td{background:var(--bg)}
 </style></head><body>
 <div id="warn" hidden>
-  <b>Lite mode is the convenient option, not the locked-down one.</b> The sandbox runs on this machine. A VM limits the damage a misbehaving agent or tool
-  can do, but a VM escape lands on the host. The strongest setup puts the sandbox on its own device that knows only the
-  core's address; the core is its gateway and decides what the sandbox's traffic may reach (see SETUP.md, Full mode).
-  Keep the firewall below in default-deny. Nothing here protects data you give the agent.
+  <b>The broker is set to run jobs on this machine (SBX_HOST in broker.env is empty or loopback).</b> That is not a supported setup: the sandbox is
+  a separate box at 10.77.0.2 that knows only the core's address, and the core is its gateway (see SETUP.md). Re-run image/setup-core.sh.
   <div><button class="b" id="ack">I understand</button></div>
 </div>
 <div id="banner"><b>Firewall change is live but NOT saved.</b> It reverts in <span id="count">0</span>s unless you confirm.
@@ -288,22 +286,21 @@ const LABELS={SBX_HOST:"Sandbox host",SBX_USER:"Sandbox user",SBX_PORT:"SSH port
 let cur=null;
 async function loadSettings(){
   cur=await act(()=>api("/api/settings"));if(!cur)return;const s=$("settings");s.replaceChildren();
-  const mode=el("span",{className:"pill mono"},cur.mode==="full"?"full: tools run on the separate sandbox box "+cur.broker.SBX_HOST:"lite: tools run on this machine in bwrap");
+  const mode=el("span",{className:"pill mono"},cur.mode==="full"?"full: tools run on the separate sandbox box "+cur.broker.SBX_HOST:"local: tools would run on this machine (not supported)");
   s.append(el("div",{className:"row",style:"margin-bottom:8px"},el("label",{style:"width:200px"},"Mode"),mode,
-    el("span",{className:"mut"},"from SBX_HOST in broker.env; change it with sbx-mode on the core")));
-  // Reboot after every job: the command comes from sbx-mode; this only switches the routine reset off and on.
+    el("span",{className:"mut"},"from SBX_HOST in broker.env; set by image/setup-core.sh on the core")));
+  // Reboot after every job: the command comes from provisioning; this only switches the routine reset off and on.
   const has=!!cur.reset_cmd, rb=el("input",{type:"checkbox",id:"s-reset",checked:cur.reset_after_job,disabled:!has});
-  const note=el("span",{className:has&&!cur.reset_after_job?"bad":"mut"},!has?(cur.mode==="lite"?"lite mode: every job already gets a fresh bwrap, nothing to reboot"
-      :"no reset command (SBX_RESET_CMD is empty): jobs reuse the sandbox box as the last job left it. Each job still runs in a fresh bwrap there.")
+  const note=el("span",{className:has&&!cur.reset_after_job?"bad":"mut"},!has?"no reset command (SBX_RESET_CMD is empty): jobs reuse the sandbox box as the last job left it. Each job still runs in a fresh bwrap there."
     :cur.reset_after_job?"on: "+cur.reset_cmd+" after every job (the next job waits for it)"
     :"off: jobs reuse the sandbox box as the last job left it. A failed reset is still retried.");
   rb.onchange=()=>act(async()=>{await api("/api/settings/reset",{enabled:rb.checked});toast(rb.checked?"Reboot after every job: on":"Reboot after every job: off",!rb.checked);loadSettings()});
   s.append(el("div",{className:"row",style:"margin-bottom:8px"},el("label",{style:"width:200px"},"Reboot sandbox after every job"),rb,note));
   for(const k in LABELS){
-    const inp=el("input",{id:"s-"+k,value:cur.broker[k]||"",placeholder:"(broker default)",size:24,readOnly:true,title:"read-only; sbx-mode and provisioning own broker.env"});
+    const inp=el("input",{id:"s-"+k,value:cur.broker[k]||"",placeholder:"(broker default)",size:24,readOnly:true,title:"read-only; provisioning owns broker.env"});
     s.append(el("div",{className:"row",style:"margin-bottom:8px"},el("label",{style:"width:200px"},LABELS[k]),inp));
   }
-  s.append(el("p",{className:"mut"},"Broker settings are read-only here; sbx-mode and provisioning own /etc/sbx/broker.env. Per-tool timeouts are on the Tools tab. Queue and reset waits are fixed (300 s each) so the contracts can be sized for them."));
+  s.append(el("p",{className:"mut"},"Broker settings are read-only here; provisioning owns /etc/sbx/broker.env. Per-tool timeouts are on the Tools tab. Queue and reset waits are fixed (300 s each) so the contracts can be sized for them."));
 }
 
 // ---- shell
@@ -311,10 +308,10 @@ document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{
   document.querySelectorAll("nav button").forEach(x=>x.setAttribute("aria-selected",x===b));
   document.querySelectorAll("section").forEach(s=>s.classList.toggle("on",s.id===b.dataset.t));
   if(b.dataset.t==="tools")loadTools();if(b.dataset.t==="set")loadSettings();if(b.dataset.t==="act")loadActivity();if(b.dataset.t==="mem")loadMemory();});
-// The lite-mode warning applies only when the sandbox really is this machine.
+// The warning applies only when the broker is set to run jobs on this machine.
 async function load(){loadFw();loadDrops();const st=await act(()=>api("/api/settings"));
   let acked=false;try{acked=!!localStorage.getItem("sbxc-ack")}catch(e){}
-  $("warn").hidden=!st||st.mode!=="lite"||acked}
+  $("warn").hidden=!st||st.mode!=="local"||acked}
 $("ack").onclick=()=>{try{localStorage.setItem("sbxc-ack","1")}catch(e){}$("warn").hidden=true};
 $("tok-state").textContent="";
 token?load():askToken();

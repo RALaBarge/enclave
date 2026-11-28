@@ -9,7 +9,7 @@ set -a
 # shellcheck disable=SC1090
 . "$ENV"
 set +a
-[ "${SBX_HOST:-}" != 127.0.0.1 ] || { echo "sbx-push-tools: lite mode, the tools already run from /opt/sbx here" >&2; exit 1; }
+[ "${SBX_HOST:-}" != 127.0.0.1 ] || { echo "sbx-push-tools: SBX_HOST is loopback; there is no sandbox box to push to (run image/setup-core.sh)" >&2; exit 1; }
 /usr/local/sbin/sbx-fetch-gate      # the page/fetch tools' gate token, current from Bitwarden
 tar -C /opt/sbx -cf - tools.list toollist.py sbx-run tools |
   ssh -T -i "${SBX_KEY:-/etc/sbx/id_ed25519}" \

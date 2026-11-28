@@ -58,3 +58,21 @@ A stub's `key` names an entry (default `openrouter`). Any OpenAI-compatible `/ch
 The job has `network: true`, so the core's firewall decides which hosts it reaches.
 
 Tests: `python3 -B -m unittest discover -s desk-tools/fanout`.
+
+## orcat
+
+Read-only lookups against OpenRouter's public API. `{"op": "models", "query"?, "input_modality"?, "min_context"?,
+"max_prompt_price"?, "sort"?: id|newest|context|price, "limit"?}` searches the live catalog; `model` and `endpoints` take
+`{"id": "author/slug"}` (details, and who serves it with price, context, uptime and quantization); `providers`; `credits`
+(bought and used); `generation` with `{"id": "gen-..."}` (cost, tokens and provider of one finished request). It never
+bills inference, makes only GETs to six fixed paths, and checks every id against a strict pattern before it reaches a URL.
+It uses the same `keys.json` `openrouter` entry as fanout.
+
+Tests: `python3 -B -m unittest discover -s desk-tools/orcat`.
+
+## keys.json
+
+`sbx-fetch-keys` (installed by `provision.sh`, run as root after `sync.py --deploy`) writes the `openrouter` entry of
+`fanout/keys.json` and `orcat/keys.json` (deskbox, 0600) from the Bitwarden secret `OPENROUTER_API_KEY`, the same secret
+Pi uses, so there is one copy to rotate. Other entries in a keys.json are kept. Without a Bitwarden token or the secret it
+leaves the files alone. Tests: `python3 -B image/test_fetch_keys.py`.

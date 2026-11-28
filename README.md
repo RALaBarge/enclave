@@ -21,8 +21,7 @@ always wins.
 
 The current deployment is two small x86 boxes (Dell Wyse thin clients) joined by a private Ethernet cable: the core is
 installed on bare metal with `image/provision.sh`, the sandbox with `image/provision-sbx.sh`, and the sandbox has no
-other network. The same code also builds and runs as two QEMU VMs on a Windows PC (`enclave.cmd`), which is how it was first
-built and verified; that path still works but is not what runs day to day.
+other network.
 
 A tool call goes: Pi -> the desk extension -> **DeskBox** checks the input against the tool's contract -> the tool's stub
 -> the **broker** (unix socket) -> SSH with a forced command -> `sbx-run` on the sandbox, which runs the tool in its own
@@ -41,9 +40,9 @@ A tool call goes: Pi -> the desk extension -> **DeskBox** checks the input again
 | `harness/loomship/`, `harness/proposer/`, `harness/redact/` | **memory**: `loomship` ships Pi's session files to Loom, redacted, and moves its cursor only on Loom's receipt; the proposer reads finished sessions and queues candidate memories for review; the redactor both use. |
 | `deskbox` (pinned in `image/manifest.env`) | the **desk** every tool call goes through: contract check in, contract check out, each run in its own bwrap, as its own account. Binaries in `image/artifacts`. |
 | `tools/` | the sandbox tools: the [DeskboxTools](https://github.com/RALaBarge/DeskboxTools) submodule (`tools.list`, and per tool its `run` and contract). Clone with `--recurse-submodules`. |
-| `desk-tools/` | tools that run on the core under the desk instead of on the sandbox, because they need a secret or a core service the sandbox must never reach: `fanout` (ask several models, one synthesises) and `memq` (propose to, pop from and search memory). |
+| `desk-tools/` | tools that run on the core under the desk instead of on the sandbox, because they need a secret or a core service the sandbox must never reach: `fanout` (ask several models, one synthesises), `memq` (propose to, pop from and search memory) and `orcat` (read-only OpenRouter model catalog, credits and generation-cost lookups). |
 | `sbx/` | the sandbox side: `sbx-run` (one `bwrap` per tool, no network unless `tools.list` says `net`) and `sbx-channel` (the forced command: run, reset, install). |
-| `image/` | install and build: `provision.sh` (core), `provision-sbx.sh` + `finalize-sbx.sh` (sandbox), `build-pi.sh` (Pi from pinned source, run under Node), `sbx-mode`, `sbx-push-tools`, the bootstrap for a sandbox with no screen, the smoke tests, and `packer/` for the VM images. `SETUP.md` is the operator guide. |
+| `image/` | install and build: `provision.sh` (core), `provision-sbx.sh` + `finalize-sbx.sh` (sandbox), `setup-core.sh` (broker key, pinned sandbox host key, loopback sshd), `build-pi.sh` (Pi from pinned source, run under Node), `sbx-push-tools`, the bootstrap for a sandbox with no screen, and the smoke tests. `SETUP.md` is the operator guide. |
 | `sync.py` | checks every tool's contract and stub, and deploys them into the desk (`--check`, `--deploy`). |
 | `docs/` | design notes: `HARNESS-ADMISSION.md` (what a second harness must give up to run beside Pi), `HARNESS-HARDENING-PLAN.md`, `PI-FEATURES.md`, `INLINE-SPILL.md`, and `atlas/`, a browsable map of every file, function and call (rebuild with `python3 atlas/build.py`). |
 
@@ -156,7 +155,7 @@ Name=eth1
 
 ### 4. Your way in: an operator account and Tailscale
 
-sshd on the core listens on loopback only and admits `sbxadmin` (you, by key) and `sbx` (the broker). Make the account,
+sshd on the core listens on loopback only and admits `sbxadmin` (you, by key). Make the account,
 join the tailnet, and forward the tailnet's port 22 to that loopback sshd:
 
 ```sh
@@ -181,10 +180,11 @@ sudo chmod 600 /etc/sbx/bws.env /etc/sbx/bws-token
 sudo systemctl restart pi-bridge
 ```
 
-### 6. Point the broker at the sandbox, push the tools, check it
+### 6. Push the tools, check it
+
+`provision.sh` already ran `image/setup-core.sh` (broker key, the sandbox box's host key pinned, `broker.env` pointed at 10.77.0.2).
 
 ```sh
-sudo sbx-mode box          # broker -> 10.77.0.2, using the sandbox host key pinned at install
 sudo sbx-push-tools        # tools.list, sbx-run and every tool, over the broker's channel
 sudo sbx-smoke-test        # on the core: every check should pass
 ```
@@ -199,12 +199,6 @@ and whatever the sandbox's `net` tools need. Everything starts closed.
 - **`page` and `fetch`:** run browserbox's gate on another machine, add `SBX_GATE` = `http://<host>:9011 <token>` to the
   Bitwarden project, allow `<host>` TCP 9011 in both firewall profiles, then `sudo sbx-push-tools`.
 - **`fanout`:** write its `keys.json` on the core as described in `desk-tools/README.md`.
-
-### Other ways to run it
-
-- **Two VMs on Windows:** `enclave.cmd` (menu: build images, start, stop, reset). Packer + QEMU with WHPX; see
-  `image/packer/README.md`. Builds need a Windows checkout (WSL has no `/dev/kvm`).
-- **Lite mode:** one machine, the sandbox is `bwrap` on the core itself (`sudo sbx-mode lite`). Convenient, not locked down.
 
 The full operator guide, including how the firewall, the reset between jobs and adding tools work, is `image/SETUP.md`.
 
@@ -233,11 +227,9 @@ None of these needs the two machines; the smoke tests above are what check a rea
 
 ## Honest limits
 
-- The sandbox reboot between jobs clears RAM and tmpfs, not its disk, and it is off on the current deployment (a reboot per
-  job is too slow): jobs reuse the sandbox as the last job left it, each still in a fresh `bwrap`.
+- The sandbox reboot between jobs clears RAM and tmpfs, not its disk. A reset takes about 65 s (63 s of it the box rebooting), so it is off on the current deployment: jobs reuse the sandbox as the last job left it, each still in a fresh `bwrap`.
 - The desk's stubs are not hash-pinned in their contracts yet (`integrity.run_sha256`).
-- Restarting pi-bridge ends every open Pi session.
-- In lite mode the core and the sandbox share a kernel. Nothing here protects data you hand the agent.
+- A pi-bridge restart, clean or not, leaves Pi running and the bridge reattaches.
 
 Open work is in `TODO.md`. Licence: MIT (`LICENSE`). The bundled DeskBox binaries carry the licence of the
 `ralabarge/deskbox` commit they were built from.

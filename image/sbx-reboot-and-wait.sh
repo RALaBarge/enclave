@@ -26,7 +26,6 @@
 # script under that name could only be a no-op or a failure; either way the disk is not reverted.
 # It is therefore deliberately not shipped. Its contract is in image/SETUP.md (Full mode).
 #
-# Lite mode does not use this: the sandbox is the core, so a reboot takes the broker with it.
 # QEMU sandbox VMs can use it for RAM/tmpfs state, but it does not revert the disk.
 #
 # Exit: 0 box dropped SSH and the tool channel answers again; 1 anything else.

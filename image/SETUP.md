@@ -1,53 +1,43 @@
 # Enclave: setup and use
 
-> **WARNING: this VM is not a security boundary.**
-> A VM limits what a misbehaving agent or tool can do. It does not make it safe. A hypervisor or VM escape
-> lands on the host. Run this only on a **disposable machine with no route to anything you care about**
-> (no shared folders, no mounted disks, no LAN access to real systems, no stored credentials you need).
-> Keep the firewall in default-deny. Also enforce egress at the hypervisor or network edge, so the VM cannot
-> reach out even if its own firewall is misconfigured.
->
-> **The strongest setup:** the sandbox on its own device that knows only this core's address, with the core as its
-> gateway deciding what its traffic may reach. Set it up exactly that way (Full mode, below).
->
-> - **Lite mode (default):** the sandbox runs inside this VM, sharing one kernel with the core. Each tool runs in its own
->   `bwrap` with no network unless its `tools.list` line opts in. Convenient, not the locked-down option.
-> - **Full mode:** the sandbox runs on its own device, as above. See below.
+> **The strongest setup is the one used here:** the sandbox on its own device that knows only this core's address, with the core
+> as its gateway deciding what its traffic may reach. Keep the firewall in default-deny. A sandbox sharing the core's machine
+> (`SBX_HOST` empty or loopback, which the console calls `local`) is unsupported and the console warns about it.
 
 ## Boot and log in
 
-1. Boot the VM. Services start on their own: `ollama`, `loom`, `sbx-console`, `sbx-broker`, `sbx-session-gate`, `deskbox`,
+1. Boot the core. Services start on their own: `ollama`, `loom`, `sbx-console`, `sbx-broker`, `sbx-session-gate`, `deskbox`,
    `tailscaled` (no account until you run `tailscale up`), `nftables`, `ssh`.
-2. Log in on the VM console as `sbxadmin` with the initial password `sbx-change-me`. You are forced to set a new
+2. Log in on the core's console as `sbxadmin` with the initial password `sbx-change-me`. You are forced to set a new
    password immediately. Nothing on the network can use the initial password: sshd listens on 127.0.0.1 only and
-   admits `sbx` (the broker's forced command) and `sbxadmin` (your key-only operator login). Everything else listens
+   admits `sbxadmin` only (your key-only operator login). Everything else listens
    on loopback (127.0.0.1 / ::1) only too.
 3. Check that everything came up: `sudo sbx-smoke-test` (see Verify below).
 
 ## Console (firewall, tools, settings)
 
-- Open `http://127.0.0.1:8787` in a browser inside the VM.
+- Open `http://127.0.0.1:8787` in a browser on the core.
 - Get the bearer token (the page asks for it):
   ```sh
   sudo cat /etc/sbxfw/token
   ```
-- The Settings tab shows `broker.env` read-only; `sbx-mode` owns it. The reset checkbox writes
+- The Settings tab shows `broker.env` read-only; `image/setup-core.sh` owns it. The reset checkbox writes
   `/etc/sbxfw/reset-off`, which the broker checks before every routine reset.
 
 ## Firewall: what the sandbox may reach
 
-This VM is the sandbox's **gateway**. The rules apply to traffic the sandbox sends *through* this VM (arriving on `eth1`, the private
-link). The fresh install forwards **nothing**. This VM's own traffic is not restricted by them.
+This core is the sandbox's **gateway**. The rules apply to traffic the sandbox sends *through* it (arriving on `eth1`, the private
+link). The fresh install forwards **nothing**. The core's own traffic is not restricted by them.
 
 **Two profiles, one active at a time.** `session` is what the sandbox may reach while the agent works, and it starts and should usually stay empty. The model is
-called from this VM, not from the sandbox, so the sandbox never needs your LLM API host: every allowed host is somewhere a
+called from the core, not from the sandbox, so the sandbox never needs your LLM API host: every allowed host is somewhere a
 tool can send data.
 `build` is wider, for installing things (package registries, git hosts). Each profile has an **allow list** and a **block list**; a block
 always wins over an allow, so you can allow a whole range and carve out one host (say the cloud metadata address). In the **Firewall** tab:
 
 1. Pick *Session rules* or *Build rules* to edit, add allow and block entries, and click **Apply**.
 2. **Apply is instant** and saved at once. Allow and block edits and profile switches cannot lock you out, because they only affect the
-   sandbox's traffic. Only a change to *management access* (who may reach this VM) keeps the 60-second confirm: it goes live, then
+   sandbox's traffic. Only a change to *management access* (who may reach the core) keeps the 60-second confirm: it goes live, then
    **reverts after 60 seconds unless you confirm**.
 3. **Switch to build** takes a time limit (30 minutes, 2 hours, or none). When it runs out the console switches back to session by itself,
    so a build window cannot be left open. From the shell: `POST /api/fw/profile {"active":"build","for_s":1800}`.
@@ -55,7 +45,7 @@ always wins over an allow, so you can allow a whole range and carve out one host
 | Example allow        | Port | Why                         |
 |----------------------|------|-----------------------------|
 | `pypi.org`, `github.com` | 443 | installing packages (build profile) |
-| your DNS resolver    | 53   | the sandbox asks this VM for DNS; the first resolver listed answers (shared by both profiles) |
+| your DNS resolver    | 53   | the sandbox asks the core for DNS; the first resolver listed answers (shared by both profiles) |
 
 Hostnames resolve when you click Apply. CDN hosts rotate IPs, so re-apply if a service stops working. Blocks are logged to the Blocked
 attempts table like any other drop. Every new connection the sandbox makes through an allow or DNS rule is logged too, so an
@@ -64,7 +54,7 @@ until then the build rules stay in force.
 
 ## Pi, Loom, DeskBox
 
-All three are local to the VM.
+All three are local to the core.
 
 - **Pi** (`/usr/local/bin/pi`): the lightweight agent harness. Run `pi --version` to confirm it works. For usage, see
   its own docs at the pinned commit in `image/manifest.env`.
@@ -96,7 +86,7 @@ call retry it and, if that also fails, answer `503 sandbox_not_reset`.
 
 ## Page and fetch (browserbox gate)
 
-`page` and `fetch` reach Ryan's browser through browserbox's gate on the Windows host. The gate enforces a host
+`page` and `fetch` reach Ryan's browser through browserbox's gate on another machine. The gate enforces a host
 allowlist (`browserbox/gate.hosts`: job boards and ATS sites only) before it opens a page or makes a request, checks
 the tab's final URL before returning content, and refuses fetch redirects. Run the gate from a Chrome profile signed
 in only to those sites, and after every extension change confirm that a redirect to an off-list host is refused
@@ -104,8 +94,8 @@ before the token is enabled.
 
 The gate address and bearer token are the Bitwarden secret `SBX_GATE` in the same project as the model keys:
 `http://HOST:9011 TOKEN`, token 32-128 non-space characters. `sbx-fetch-gate` (root) writes
-`/opt/sbx/tools/{page,fetch}/gate` as `0640 root:sbx`; `sbx-push-tools` refreshes it before every push to a full-mode
-box, and `pi-bridge.service` runs it from an `ExecStartPre=+` line for lite mode. A missing token or invalid `SBX_GATE`
+`/opt/sbx/tools/{page,fetch}/gate` as `0640 root:sbx`; `sbx-push-tools` refreshes it before every push to the
+box. A missing token or invalid `SBX_GATE`
 removes both files, so the tools fail loudly instead of using a stale credential; `SBX_GATE*` is never put in Pi's
 environment.
 
@@ -118,8 +108,7 @@ anything that resolves outside it (`..`, an absolute path, a symlink out) is an 
 box is reset after it when the reset switch is on. The read/glob/grep and write/edit tools carry `keep`, so a read
 does not cost a reboot.
 
-The workspace survives a reset (the reset clears RAM/processes, not the disk). `provision-sbx.sh` and
-`setup-lite.sh` create it for a new image. An existing full-mode box also needs the current `/usr/local/sbin/sbx-install`
+The workspace survives a reset (the reset clears RAM/processes, not the disk). `provision-sbx.sh` creates it for a new image. An existing box also needs the current `/usr/local/sbin/sbx-install`
 and `/opt/sbx/sbx-run`: the one-time box bootstrap installs the new `sbx-install`, `sbx-run` and `/var/lib/sbx-work`
 (`sbx:sbx 0700`). After that, `sbx-push-tools` carries `tools.list`, `toollist.py`, `sbx-run` and `tools/` on every push.
 The box smoke test checks the workspace.
@@ -141,7 +130,7 @@ clone). Work in that repo, then move the submodule pointer in Enclave.
 4. Run `python3 sync.py --check`. It validates everything; the desk's `run.py` (the generic stub, sized per tool) is
    generated at deploy, never committed.
 5. Deploy: `tools/tools.list` goes to `/etc/sbx/tools.list` (harness) and `/opt/sbx/tools.list` (sandbox side), and
-   `tools/<name>` to `/opt/sbx/tools/<name>` (without `tcs.yaml`); in full mode `sbx-push-tools` then sends them to the
+   `tools/<name>` to `/opt/sbx/tools/<name>` (without `tcs.yaml`); `sbx-push-tools` then sends them to the
    box. Then `sudo python3 sync.py --deploy /opt/deskbox/tools && sudo chown -R deskbox:sbxconsole /opt/deskbox/tools` — the
    desk only serves what is in that directory, and 0700 on the run scripts is what stops anything but the desk from
    executing them.
@@ -154,7 +143,7 @@ that parses the schema the way the gate does, so it is what notices a keyword th
 `run.py` is group/other-readable: the deployed copy is written 0700, which is the mode the desk actually checks.
 
 The broker and `sbx-run` re-read their `tools.list` on each request, so list edits apply without a restart. A network
-tool reaches only what the Firewall tab allows in full mode; in lite mode the sandbox is this VM, so the tool shares its namespace and can reach loopback.
+tool reaches only what the Firewall tab allows.
 
 ### Deploying the stubs and the broker together
 
@@ -183,43 +172,32 @@ the other output forms. The desk is the only executor: every call goes back to `
 tool code. Do not give the harness a shell — that gives up the contract, the sandbox and the account boundary at once; see
 `docs/HARNESS-ADMISSION.md`.
 
-## Full mode: the sandbox on its own device (the strongest setup)
+## The sandbox on its own device
 
 The sandbox is a second machine that knows only this core (`10.77.0.1`). The core is its gateway: it forwards the sandbox's traffic
 only as far as the allowlist says, and masquerades it out. The sandbox holds none of the core's software or secrets.
 
-**Layout:** core `eth0` = the real network, core `eth1` = `10.77.0.1/24` (private link), sandbox `eth0` = `10.77.0.2/24`
+**Layout:** core `eth0` = the real network, core `eth1` = `10.77.0.1/24` (private link, cabled to the sandbox), sandbox `eth0` = `10.77.0.2/24`
 (the private link and nothing else). The sandbox's DNS is `10.77.0.1`; the core redirects it to the resolver you list.
 
-**On the Windows PC (verified):** QEMU runs both VMs and joins them with a socket network, so the sandbox has no other path.
-
-```powershell
-enclave.cmd            # menu: build, start both VMs, stop, reset. The core's own window is its console.
-```
-
-**On the core:** `sudo sbx-mode box` points the broker at `10.77.0.2`. This VM's sshd stays on: it is loopback-only and is your way in
-(see Tailscale below), and the console's input chain gives the sandbox link nothing but ping. `sudo sbx-mode lite` goes back.
+**On the core:** `image/setup-core.sh` (run by `provision.sh`) points the broker at `10.77.0.2` and pins the box's host key. The core's sshd is
+loopback-only and is your way in (see Tailscale below); the console's input chain gives the sandbox link nothing but ping.
 Then allow what the sandbox needs in the console's Firewall tab (resolver first, then host:port rules).
 
 **On the sandbox:** `sudo sbx-node-test` checks it (default expects every outbound request to be blocked; after allowing a host on
 the core, `sudo sbx-node-test --expect open <host>`). `sudo sbx-smoke-test` on the core checks the other half, including the
 greet tool running through the broker into the sandbox.
 
-On a physical sandbox box the same layout applies with a real second NIC pair or a crossover cable; set the core's `SBXC_SBX_IFACES`
-(default `eth1`) to the NIC that faces it.
+Set the core's `SBXC_SBX_IFACES` (default `eth1`) to the NIC that faces the sandbox.
 
 **Per-job reset.** The broker answers the job, then runs `SBX_RESET_CMD` while holding its one-job lock, and the next job
-starts as soon as that command returns. `sbx-mode box` sets it to `sbx-reboot-and-wait` and `sbx-mode lite` clears it;
+starts as soon as that command returns. `setup-core.sh` sets it to `sbx-reboot-and-wait`;
 the console's Settings tab can switch the routine reset off (`/etc/sbxfw/reset-off`, logged on every job), never the
 retry of a reset that failed. The queue wait (300 s) covers a reboot, and `sync.py --check` refuses a contract whose
 `timeout_ms` cannot cover queue + reset retry + tool. A reset that returns early is worse than none: the broker would hand out work on a box in an
-unknown state. The shipped choices:
+unknown state.
 
-| Mode | `SBX_RESET_CMD=` | What it does |
-|---|---|---|
-| lite | *(empty)* | Nothing to reset. Every job already gets a fresh `bwrap` tmpfs, and the sandbox is this VM, so a reboot would take the broker with it. |
-| full, separate box | `/usr/local/bin/sbx-reboot-and-wait` | Reboots the box over the broker's SSH channel and waits for that channel to answer again. Installed on the core by `provision.sh`; the box side is installed by `provision-sbx.sh`. |
-| full, QEMU VM, disk revert | **not shipped:** leave it empty | `sbx-vm-revert` is a host-side QEMU operation. See below. |
+`SBX_RESET_CMD=/usr/local/bin/sbx-reboot-and-wait` reboots the box over the broker's SSH channel and waits for that channel to answer again. It is installed on the core by `provision.sh`; the box side is installed by `provision-sbx.sh`. A measured reset takes about 65 s, 63 s of it the box rebooting.
 
 `sbx-reboot-and-wait` sends the reboot through `/opt/sbx/sbx-channel`: the same key, account, port and known_hosts the broker
 uses, with one extra verb. It then waits up to 60 s for the box to drop SSH and up to 180 s more for `sbx-run` to answer an
@@ -230,20 +208,9 @@ and add the sudoers line as `provision-sbx.sh` does. A box image built before th
 then fails with an SSH exit status and the broker logs it, rather than reporting a reset that did not happen. Rebuild the box
 image with `provision-sbx.sh`, or install those three pieces by hand.
 
-**`sbx-vm-revert`: what it must be, and why it is not here.** Reverting a VM disk snapshot is a host-side QEMU operation: stop
-the sandbox VM, throw away its overlay (`build\run\sbx.qcow2`), re-create it from the built image
-(`build\packer-out\sbxnode\sbx-node.qcow2`), and start it again. The broker runs `SBX_RESET_CMD` on the core, and the core has
-no channel to the Windows hypervisor. A script installed on the core under that name could only be a no-op or a failure; either
-way the disk is not reverted, which is the fake this setup deliberately does not ship. The launcher already creates a fresh
-sandbox overlay on every start, so stop/start is the clean-disk operation today. If you add a host-side channel, the helper it
-calls must meet the same contract as `sbx-reboot-and-wait`: bounded, non-zero on failure, and it must not return until the
-box's SSH answers again. That helper cannot be written and called correctly without testing on the host, so it is documentation
-here, not code. `sbx-mode` sets only the shipped reboot command; the console shows it read-only. To use a host-side helper
-instead, set `SBX_RESET_CMD` by hand in `/etc/sbx/broker.env` (root) and restart `sbx-broker`.
-
 Notes: the sandbox's `/etc/resolv.conf` is immutable (`chattr -i` before changing it). Tools in the sandbox run in `bwrap` with no
 network unless their `tools.list` line says `net`; a network tool shares the sandbox's network namespace and reaches only what the
-core's firewall forwards for the sandbox, which is the full-mode path; in lite mode a net tool shares the core's namespace and reaches loopback without it.
+core's firewall forwards for the sandbox.
 
 ## Tailscale and bridge peers (installed, off by default)
 
@@ -307,11 +274,6 @@ after every firewall change, and after any tool change.
 - **The revert timer lives in the console process.** If the console crashes during the 60-second window, the
   unconfirmed rules stay until reboot.
 - **Blocked-attempt log** (Firewall tab) is empty if the console user cannot read the journal.
-- **Lite mode is not a boundary.** The `bwrap` jail protects the sandbox box from tools. It does not protect this
-  VM from a hostile tool that escapes `bwrap`.
-- **`sbx-vm-revert` is not shipped.** A VM disk revert is a host-side QEMU operation, but the broker runs `SBX_RESET_CMD` on
-  the core. The shipped full-mode hook is `sbx-reboot-and-wait` (a reboot, not a disk revert). The console shows the
-  command read-only; `sbx-mode` owns it.
 
 ## Secrets (Bitwarden Secrets Manager)
 
@@ -322,7 +284,7 @@ them).
 
 In the web vault (free tier is enough): enable Secrets Manager for the org, make a project `enclave`, add the secrets there with `UPPER_SNAKE_CASE` names, make a machine account with **read-only** access to that project, and create an access token for it.
 
-On the core VM, as root:
+On the core, as root:
 
 ```bash
 echo 'BWS_PROJECT_ID=<project uuid>' > /etc/sbx/bws.env

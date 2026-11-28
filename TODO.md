@@ -5,60 +5,54 @@ refer to open items here by their bold name, not their number.
 
 ## Where it stands
 
-Core and sandbox run on two machines joined by a private cable (full mode): the core installed with `image/provision.sh`,
+Core and sandbox run on two machines joined by a private cable: the core installed with `image/provision.sh`,
 Pi built from pinned source and run under Node (`image/build-pi.sh`), the sandbox with `image/provision-sbx.sh` and the
 bootstrap the core serves. `sbx-smoke-test` passes 32/32 on the core and `sbx-node-test` passes on the sandbox. A real model
 prompt calls sandbox tools end to end, including `page` and `fetch` through the browserbox gate. The operator reaches the web UI
-and the console through an SSH tunnel as `sbxadmin`. The QEMU VM path (`enclave.cmd`) still exists but has not been rebuilt since
-October.
+and the console through an SSH tunnel as `sbxadmin`.
 
 ## Open, roughly in order
 
-1. **Sandbox reset.** `SBX_RESET_CMD` is empty on the running install (a reboot per job is too slow), so jobs reuse the sandbox as
-   the last job left it; each job still gets a fresh `bwrap`, and `/var/lib/sbx-work` persists by design. A reboot clears RAM and
+1. **Sandbox reset.** `SBX_RESET_CMD` is empty on the running install (a reset takes about 65 s, 63 s of it the box rebooting, which
+   is too slow per job), so jobs reuse the sandbox as the last job left it; each job still gets a fresh `bwrap`, and `/var/lib/sbx-work` persists by design. A reboot clears RAM and
    tmpfs, not disk. The real fix is booting the sandbox from the core (PXE, read-only root). Decide.
 2. **Pin the stubs.** No contract carries `integrity.run_sha256`. Run `agent-desk -pin` per tool, put the hash in DeskboxTools'
    contracts, redeploy. The console's Tools tab shows "not pinned" until then.
-3. **pi-bridge restart ends every Pi session.** `server.py` stops them all on SIGTERM; `KillMode=process` only keeps them alive
-   across a crash. Either reattach on a clean restart too, or say in the UI that a restart ends sessions. Decide.
-4. **page/fetch errors.** A URL the gate refuses (not on its allowlist) reaches the agent as `sbx stub failed: RuntimeError`.
-   Pass the gate's reason through.
-5. **Deploy what is merged but not installed:** `fanout` (needs `keys.json` on the core, see `desk-tools/README.md`) and the
+3. **Deploy what is merged but not installed:** `fanout` (needs `keys.json` on the core, see `desk-tools/README.md`) and the
    inline-spill desk extension (`docs/INLINE-SPILL.md`).
-6. **UI against real Pi:** chat is checked against real events (2026-11-24); Tree and Inspector are not. Directories: add
+4. **UI against real Pi:** chat is checked against real events (2026-11-24); Tree and Inspector are not. Directories: add
    `GET /dirs` so folders without sessions appear.
-7. **Smoke test gaps (review J):** nothing proves a `-sbx` job itself has no network, and `check_listeners` looks at TCP only.
-8. **Memory, follow-ups** (built and running on the core 2026-11-24, see Decisions "Memory"): label about 50 real
+5. **Smoke test gaps (review J):** nothing proves a `-sbx` job itself has no network, and `check_listeners` looks at TCP only.
+6. **Memory, follow-ups** (built and running on the core 2026-11-24, see Decisions "Memory"): label about 50 real
    windows for `harness/proposer/calibrate.py` (`calibrate.py export SESSION`); faster embeddings (the core's CPU has no
    AVX: about 2.5 minutes for a 300-token entry). Open from the adversarial tests: an event the embedder refuses
    blocks Loom's embed queue (xfail; needs telling a refused input from a down embedder); nothing redacts a proposal
    the agent pushes through memq; a Loom reply past memq's output schema is passed through, not clipped (both
    expectedFailure in `desk-tools/memq/test_memq_adversarial.py`). Done 2026-11-24: Loom's `/log`, message tables, hooks and MCP server
    dropped; the proposer gets only its own key; Loom's `events` branch pushed; pi-bridge restarted on the new `server.py`.
-9. **Request inspector raw view:** a recording proxy in the bridge that Pi's provider base URL points at, with `Authorization`
+7. **Request inspector raw view:** a recording proxy in the bridge that Pi's provider base URL points at, with `Authorization`
    redacted; also the raw feed for Loom and the fixtures for the Go runner.
-10. **Go runner** (`docs/PI-FEATURES.md` build order), optional: a second engine to test next to Pi, not a replacement.
-11. **Requesty:** needs a `models.json` provider entry with model IDs.
-12. **VM images:** rebuild before using the VM path again (they predate the November changes); builds need a Windows
-    checkout with the Packer cache restored.
-13. **Independent review** of the UI engine's sandboxing (Workers, view whitelist, CSP) and of the console's new Tools/Activity
+8. **Go runner** (`docs/PI-FEATURES.md` build order), optional: a second engine to test next to Pi, not a replacement.
+9. **Requesty:** needs a `models.json` provider entry with model IDs.
+10. **Independent review** of the UI engine's sandboxing (Workers, view whitelist, CSP) and of the console's new Tools/Activity
     endpoints.
-14. **More UI modules** (researched Oct 16): turn timeline; egress ledger (allow once/always/never from the firewall log);
+11. **More UI modules** (researched Oct 16): turn timeline; egress ledger (allow once/always/never from the firewall log);
     sandbox diff per turn; replay a turn against another model or profile; memory inspector; approval gate owned by the desk;
     cost/latency ledger; turn bundle export.
-15. **Tests that cannot fail (review O):** a few tests assert the implementation's own constant or a cwd the test chose; see the
+12. **Tests that cannot fail (review O):** a few tests assert the implementation's own constant or a cwd the test chose; see the
     2026-10-18 review report.
 
 ## Done (milestones)
 
-- **Oct 15-23:** VM image pipeline (Packer + QEMU); pi-bridge; console firewall with session/build profiles; session lockdown
+- **Oct 15-23:** VM image pipeline (Packer + QEMU, since removed); pi-bridge; console firewall with session/build profiles; session lockdown
   through the gate's tighten-only token; desk tools track (DeskBox `-strict`, broker socket, signed job tokens, tools adapter);
   web UI engine; Bitwarden Secrets Manager; Tailscale and bridge peers (off by default); tools moved to DeskboxTools; first
   full-mode cutover with the sandbox on its own box.
 - **Nov 14-15:** core moved to bare metal; Pi under Node (the sandbox-class CPUs lack SSE4.2, so Pi's Bun binary cannot run);
   sandbox `install` verb and the core-served bootstrap; security review fixes (secrets in `/run`, broker locks the firewall
   before `net` jobs, forwarding only after nftables loads, and more); Atlas.
-- **Nov 21:** `fanout` desk tool. **Nov 24:** memory (Loom event ledger and review queue, `loomship`, proposer with a calibration set, `memq`, the console's Memory tab); operator UI (SSH tunnel for `sbxadmin`; chat with thinking and a tool-call column;
+- **Nov 21:** `fanout` desk tool. **Nov 28:** `orcat` desk tool (read-only OpenRouter model catalog, credits and generation-cost lookups); sandbox reset measured at about 65 s (63 s the box rebooting); pi-bridge reattaches across a clean restart too (SIGTERM detaches, Pi keeps running); gate refusals from `page` and `fetch` reach the agent as fixed reasons (`gate_refused`, `gate_unreachable`, ...) with a hint; Windows launcher, QEMU/Packer VM images and lite mode removed (`image/setup-core.sh` replaces `setup-lite.sh`).
+- **Nov 24:** memory (Loom event ledger and review queue, `loomship`, proposer with a calibration set, `memq`, the console's Memory tab); operator UI (SSH tunnel for `sbxadmin`; chat with thinking and a tool-call column;
   console mode from `SBX_HOST`, Tools code view, Activity tab); page/fetch back on; branches merged and cleaned.
 
 Review findings from 2026-10-18 closed since: A (stub timeout sized from the contract), B/C (rsync tool removed), D, E, G
@@ -70,7 +64,7 @@ real groups), K, L, M, N, P.
 | Decision | Answer |
 |---|---|
 | Gateway type | Network-level gateway (routing + allowlist), not an application proxy |
-| Where it runs | Two machines on a private cable (strongest); QEMU VMs on Windows as the alternative; lite mode for convenience only |
+| Where it runs | Two machines on a private cable; the QEMU VM path and lite mode were removed (2026-11-28) |
 | Web UI | Our own, small, no build step |
 | Firewall console as a UI module | Dropped (branch deleted 2026-11-24): the bridge would have had to proxy the console with its token, letting Pi edit its own firewall |
 | Loom format | Append-only `events` (one per Pi session-file entry; fixed columns plus the harness's own JSON) and content-addressed `blobs` in SQLite, `POST /events` acked after commit, ingest only through a socket or token (2026-11-24). Redact before storing, recording the redactor version; the only edit is a scrub when better rules find a secret. Tool output is stored marked untrusted: never embedded, never recalled. Embed your prompts and the final assistant text, in a rebuildable index tagged with the embedding model. Delete by tombstone, plus a purge. Replaces `/log` (nothing else uses it) |

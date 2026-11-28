@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Provision the lean SANDBOX box (the second VM / device of the strongest setup). Run as root from the repo root:
-#   sudo bash image/provision-sbx.sh          then, as the last build step:   sudo bash image/finalize-sbx.sh
+# Provision the lean SANDBOX box (the second device, on its own cable to the core). Run as root from the repo root:
+#   sudo bash image/provision-sbx.sh          then, as the last step:   sudo bash image/finalize-sbx.sh
 # It carries none of the core's software or secrets: no Loom, Ollama, Pi, DeskBox, broker key or console. Only
 # sshd (forced command), bubblewrap, the tools, and a firewall that lets it talk to the core and nothing else.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$HERE")"
-KEYS="$ROOT/keys"                   # staged by Packer from build/keys/sbx (see image/gen-keys.sh)
+KEYS="$ROOT/keys"                   # build/keys/sbx, from image/gen-keys.sh
 [ -d "$KEYS" ] || KEYS="$ROOT/build/keys/sbx"   # a manual run from the repo root
 die() { echo "ERROR: $*" >&2; exit 1; }
 for f in broker_ed25519.pub sbx_host_ed25519 sbx_host_ed25519.pub; do [ -f "$KEYS/$f" ] || die "missing $KEYS/$f (run image/gen-keys.sh)"; done

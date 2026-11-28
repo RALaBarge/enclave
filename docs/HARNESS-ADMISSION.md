@@ -16,14 +16,13 @@ and the broker's log. The service accounts sit around those things:
 |---|---|---|
 | `pibridge` | `image/provision.sh` (`useradd` for `pibridge`) | `127.0.0.1:9760`; its children inherit `/run/pi-bridge-secrets/secrets.env` (`root:pibridge 0640`); is in group `sbxgatecall`, which is what lets it connect to `/run/sbx-gate/gate.sock` (`0660` group `sbxgatecall`), and is not in `sbxgate`, so it cannot read `/etc/sbxfw/tighten-token` (`0640` group `sbxgate`); writes `/var/lib/pi-bridge` |
 | `sbxgate` | `image/provision.sh` | `/run/sbx-gate/gate.sock` (it is in `sbxgatecall` to own it); the only account in `sbxgate`, so the only reader of `/etc/sbxfw/tighten-token` and may call `/api/fw/lockdown` and nothing else. Not in `pibridge`, so it cannot read `/run/pi-bridge-secrets/secrets.env` |
-| `sbxbroker` | `image/provision.sh`, `image/setup-lite.sh` | the broker listener; `/etc/sbx/id_ed25519` (`0600`); SSH to the sandbox forced command; `RuntimeDirectory=sbx` in its unit |
+| `sbxbroker` | `image/provision.sh`, `image/setup-core.sh` | the broker listener; `/etc/sbx/id_ed25519` (`0600`); SSH to the sandbox forced command; `RuntimeDirectory=sbx` in its unit |
 | `deskbox` | `image/provision.sh`, `harness/systemd/deskbox.service` | `127.0.0.1:8080` (`-strict`); `/opt/deskbox/tools` at `0700`; `/var/lib/deskbox`; group `sbxdesk`, which is the group on the broker socket |
 | `sbxconsole` | `image/provision.sh` | `127.0.0.1:8787`; `CAP_NET_ADMIN`; reads and writes `/etc/sbxfw` and `/etc/sbx` |
 | `loom` | `image/provision.sh` | `127.0.0.1:9741`; calls `127.0.0.1:11434`; writes `/var/lib/loom` |
 | `ollama` | `image/provision.sh` | `127.0.0.1:11434`; writes `/var/lib/ollama` |
 
-In lite mode there is a further account, `sbx`, with `/bin/sh` (`image/setup-lite.sh`); the broker's key is locked to the forced
-command, and a harness must not run as it either. Outside this set, `image/provision.sh` installs `tailscaled` as root with
+Outside this set, `image/provision.sh` installs `tailscaled` as root with
 `CAP_NET_ADMIN` and `CAP_NET_RAW`; root is outside every file mode below.
 
 The enforcement is not the desk. In order of strength:
@@ -33,7 +32,7 @@ The enforcement is not the desk. In order of strength:
   template in that file). `image/smoke-test.sh` checks it in `check_nft_policy` and `check_gateway`.
 - `sbx-run` plus bwrap inside the sandbox: `--unshare-all`, plus `--share-net` only for a tool whose `tools.list` entry says
   `net`; cleared environment, tmpfs `/tmp`, read-only `/usr`, per-job rlimits (`sbx/sbx-run`). It is reached only through the
-  forced command installed by `image/setup-lite.sh`.
+  forced command installed on the sandbox box by `image/provision-sbx.sh`.
 - The broker's allowlist and envelope: `tools.list` re-read per request, 1 MiB in and out, only `{"output", "files"}` accepted,
   failures reported as exit codes and never as sandbox text (`harness/broker/sbx_broker.py`).
 - Unix accounts and file modes, as in the table above.
@@ -72,7 +71,7 @@ What a process in the core can reach, whatever its account:
   core may. The gate exposes `lockdown` and no verb that loosens.
 - `127.0.0.1:9741` (Loom): no authentication on any route; the loopback bind is the only access control (`image/provision.sh`,
   noting it of Loom's source, not verified against `LOOM_COMMIT`). `11434` (Ollama) has no token configured either.
-- Files: `/etc/sbx/id_ed25519` `0600 sbxbroker` (`image/setup-lite.sh`); `/run/pi-bridge-secrets/secrets.env` `0640 root:pibridge`
+- Files: `/etc/sbx/id_ed25519` `0600 sbxbroker` (`image/setup-core.sh`); `/run/pi-bridge-secrets/secrets.env` `0640 root:pibridge`
   (`image/sbx-fetch-secrets.sh`); `/etc/sbx/bws-token` `0600 root` (`image/provision.sh`).
 
 A harness's isolation from all of that is its Unix account and those file modes, nothing else. The session gate forces the
@@ -175,8 +174,7 @@ whether deployed tools match the repo (`sync.py` checks the repo, deployment is 
 - It needs general network egress from the core. An agent-facing fetch or curl tool running in the harness process, a listener
   that is not loopback, or a proxy the agent controls, is unfiltered core egress: the console's rules are the forward chain for
   the sandbox interface, and the core's output is `policy accept`. A tool with `net` in `tools.list` is not this: it runs in
-  the sandbox, and the forward chain filters what the sandbox forwards (full mode). In lite mode the sandbox is this VM, so a
-  net tool shares the core's namespace and reaches loopback (desk, bridge, console, Loom) without the forward chain. A `page`
+  the sandbox, and the forward chain filters what the sandbox forwards. A `page`
   or `fetch` request primitive is not this either; it is a fixed browser-gate client, not general egress.
 - It installs its own tool protocol server in the core. MCP is declined (`TODO.md`, 2026-10-18) because it turns a pinned tool
   surface into prompt text served at runtime by a server inside the key-holding VM. A harness that only speaks MCP adds that

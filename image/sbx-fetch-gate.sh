@@ -1,12 +1,13 @@
 #!/bin/sh
 # sbx-fetch-gate: write browserbox's gate address and token into the page and fetch tools (/opt/sbx/tools/<t>/gate).
 # Installed as /usr/local/sbin/sbx-fetch-gate. sbx-push-tools runs it before every push (full mode: the box gets the
-# current token) and pi-bridge.service runs it after sbx-fetch-secrets (lite mode: the tools run from this /opt/sbx).
+# current token) and pi-bridge.service runs it after sbx-fetch-secrets (sbx-push-tools sends them to the box).
 # It comes from the Bitwarden secret SBX_GATE ("http://HOST:9011 TOKEN") in the same project as the model keys;
 # sbx-fetch-secrets leaves SBX_GATE* out of Pi's environment, so only these two tools ever hold it.
 #
-# The file is 0640 root:sbx: jobs run as sbx, each job's bwrap binds only its own tool's directory, and no other
-# account (pibridge included) can read it. What it unlocks is the gate's host allowlist (job sites), not the browser.
+# The file is 0640 root:sbx. On the core that is a staging copy only: the group has no member here, so root (sbx-push-tools)
+# is the only reader and pibridge cannot read it. On the box the same group holds the jobs' account, and each job's bwrap
+# binds only its own tool's directory. What it unlocks is the gate's host allowlist (job sites), not the browser.
 # No Bitwarden token, or no valid SBX_GATE secret: the gate files are removed, so page and fetch fail loudly, and this
 # exits 0. Bitwarden unreachable: the files are left as they are and this exits 1.
 set -eu
