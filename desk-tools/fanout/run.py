@@ -104,13 +104,14 @@ def chat(entry, model, messages, params, timeout):
     except (KeyError, IndexError, TypeError):
         err = doc.get("error") if isinstance(doc, dict) else None
         return None, ("provider error: " + json.dumps(err))[:300] if err else "no choices in response"
-    if isinstance(content, list):  # content parts
-        content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
-    content = (content or "").strip()
+    if isinstance(content, list):  # content parts; a part with no text (an image, a null) contributes nothing
+        content = "".join(p["text"] for p in content if isinstance(p, dict) and isinstance(p.get("text"), str))
+    content = content.strip() if isinstance(content, str) else ""
     if content:
         return content, None
     # Reasoning models can spend the whole token budget thinking and never write an answer.
-    if doc["choices"][0].get("finish_reason") == "length":
+    first = doc["choices"][0]
+    if isinstance(first, dict) and first.get("finish_reason") == "length":
         return None, "no answer: hit max_tokens before finishing (a reasoning model? raise max_tokens)"
     return None, "empty answer"
 
@@ -141,7 +142,16 @@ def cli_chat(keys, model, system, user, timeout):
 
 
 def ask_stub(stub, keys, messages, params, timeout):
+    """One model's answer. Never raises: a surprise from one provider is that model's error, not everyone's."""
     t0 = time.time()
+    try:
+        return _ask_stub(stub, keys, messages, params, timeout, t0)
+    except Exception as e:
+        return {"name": stub["name"], "model": stub["model"], "ok": False, "text": "",
+                "error": f"{e.__class__.__name__}: {e}"[:300], "ms": int((time.time() - t0) * 1000)}
+
+
+def _ask_stub(stub, keys, messages, params, timeout, t0):
     entry = keys.get(stub.get("key") or DEFAULT_KEY)
     if not entry:
         text, err = None, f"no keys.json entry named {stub.get('key') or DEFAULT_KEY!r}"
@@ -154,14 +164,18 @@ def ask_stub(stub, keys, messages, params, timeout):
 
 
 def parse_json(text):
-    m = re.search(r"\{.*\}", text, re.S)
-    if not m:
-        return None
-    try:
-        doc = json.loads(m.group(0))
-    except json.JSONDecodeError:
-        return None
-    return doc if isinstance(doc, dict) else None
+    """The first JSON object in the text. Prose around it, even prose with braces, does not stop it being found."""
+    dec = json.JSONDecoder()
+    i = text.find("{")
+    while i >= 0:
+        try:
+            doc, _ = dec.raw_decode(text, i)
+        except (ValueError, RecursionError):
+            doc = None
+        if isinstance(doc, dict):
+            return doc
+        i = text.find("{", i + 1)
+    return None
 
 
 def empty_synth(model, error=""):
@@ -203,16 +217,42 @@ def main():
         req = json.load(sys.stdin)
     except json.JSONDecodeError as e:
         die(f"bad input JSON: {e}")
+    except RecursionError:
+        die("bad input JSON: nested too deep")
+    # Everything is checked before any model is called: a bad request must not spend money first.
+    if not isinstance(req, dict):
+        die("input must be an object")
     prompt = req.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         die("prompt is required")
     stubs = req.get("stubs") or DEFAULT_STUBS
+    if not isinstance(stubs, list) or not all(
+            isinstance(s, dict) and isinstance(s.get("name"), str) and isinstance(s.get("model"), str)
+            and isinstance(s.get("key", DEFAULT_KEY), str) for s in stubs):
+        die("stubs must be a list of {name, model, key?} with string values")
     if len(stubs) > MAX_STUBS:
         die(f"at most {MAX_STUBS} stubs")
     names = [s["name"] for s in stubs]
     if len(set(names)) != len(names):
         die("stub names must be unique")
-    timeout = int(req.get("timeout_s") or DEFAULT_TIMEOUT_S)
+    spec = req.get("synthesizer") or {}
+    if not isinstance(spec, dict):
+        die("synthesizer must be an object")
+    if spec.get("backend", "api") not in ("api", "cli", "none"):
+        die("synthesizer.backend must be api, cli or none")
+    for k in ("model", "key"):
+        if k in spec and not isinstance(spec[k], str):
+            die(f"synthesizer.{k} must be a string")
+    if req.get("system") is not None and not isinstance(req["system"], str):
+        die("system must be a string")
+    try:
+        timeout = int(req.get("timeout_s") or DEFAULT_TIMEOUT_S)
+        max_tokens = int(req["max_tokens"]) if req.get("max_tokens") else None
+        temperature = float(req["temperature"]) if req.get("temperature") is not None else None
+    except (TypeError, ValueError, OverflowError):
+        die("timeout_s, max_tokens and temperature must be numbers")
+    if timeout < 1 or (max_tokens is not None and max_tokens < 1) or (temperature is not None and temperature != temperature):
+        die("timeout_s and max_tokens must be positive; temperature a number")
 
     params = {}
     if not req.get("thinking"):
@@ -220,10 +260,10 @@ def main():
         # Models without reasoning ignore it. A model whose reasoning is mandatory answers HTTP 400; ask_stub retries that
         # one model with the lowest effort it accepts (see REASONING_FLOOR).
         params["reasoning"] = REASONING_OFF
-    if req.get("max_tokens"):
-        params["max_tokens"] = int(req["max_tokens"])
-    if req.get("temperature") is not None:
-        params["temperature"] = float(req["temperature"])
+    if max_tokens is not None:
+        params["max_tokens"] = max_tokens
+    if temperature is not None:
+        params["temperature"] = temperature
 
     system = (req["system"].rstrip() + "\n\n" if req.get("system") else "") + cap_note()
     messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
@@ -233,9 +273,6 @@ def main():
         answers = list(pool.map(lambda s: ask_stub(s, keys, messages, params, timeout), stubs))
     good = [a for a in answers if a["ok"]]
 
-    spec = req.get("synthesizer") or {}
-    if spec.get("backend", "api") not in ("api", "cli", "none"):
-        die("synthesizer.backend must be api, cli or none")
     if spec.get("backend") == "none":     # answers only: the caller reads and combines them itself
         synth = empty_synth("")
     elif good:

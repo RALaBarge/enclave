@@ -95,7 +95,7 @@ def collect_out(out_dir):
     for name in sorted(os.listdir(out_dir)):
         path = os.path.join(out_dir, name)
         st = os.lstat(path)
-        if not stat.S_ISREG(st.st_mode) or not FILE_RE.match(name) or len(files) >= MAX_FILES:
+        if not stat.S_ISREG(st.st_mode) or not FILE_RE.fullmatch(name) or len(files) >= MAX_FILES:
             raise ValueError
         total += st.st_size
         if total > MAX_OUT // 2:
@@ -112,7 +112,7 @@ def main():
             return 11                                   # request too big: not the same as malformed
         req = json.loads(raw)
         tool = req["tool"]
-        if not isinstance(tool, str) or not TOOL_RE.match(tool):
+        if not isinstance(tool, str) or not TOOL_RE.fullmatch(tool):
             return 2
         listed = toollist.load(TOOLLIST).get(tool)
         if listed is None:
@@ -123,7 +123,7 @@ def main():
         in_files = req.get("files", {})
         if not isinstance(in_files, dict) or len(in_files) > MAX_FILES:
             return 2
-    except (ValueError, KeyError, TypeError, OSError):
+    except (ValueError, KeyError, TypeError, OSError, OverflowError, RecursionError):   # Infinity timeout_s, a 10000-deep input
         return 2
 
     tool_dir = os.path.join(TOOLS, tool)
@@ -137,12 +137,12 @@ def main():
     os.mkdir(out_dir)
     try:
         for name, b64 in in_files.items():
-            if not FILE_RE.match(name) or not isinstance(b64, str):
+            if not FILE_RE.fullmatch(name) or not isinstance(b64, str):
                 return 2
             with open(os.path.join(in_dir, name), "wb") as f:
                 f.write(base64.b64decode(b64, validate=True))
         return run_tool(tool_dir, in_dir, out_dir, payload, timeout, work, network, WORK if listed["work"] else None)
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
         return 2
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -177,12 +177,21 @@ def run_tool(tool_dir, in_dir, out_dir, payload, timeout, work, network=False, w
 
     timer = threading.Timer(timeout, on_timeout)
     timer.start()
-    try:
+    def feed():
+        # On its own thread: a tool that answers while it is still reading a large input would otherwise fill both pipes
+        # (64 KiB each) and wedge until the timeout killed it.
         try:
             p.stdin.write(payload)
-            p.stdin.close()
-        except BrokenPipeError:
+        except OSError:
             pass
+        finally:
+            try:
+                p.stdin.close()
+            except OSError:
+                pass
+
+    threading.Thread(target=feed, daemon=True).start()
+    try:
         out = p.stdout.read(MAX_OUT + 1)
         if len(out) > MAX_OUT:
             kill()
@@ -191,6 +200,7 @@ def run_tool(tool_dir, in_dir, out_dir, payload, timeout, work, network=False, w
     finally:
         timer.cancel()
         kill()
+        p.stdout.close()
     if timed_out.is_set():
         return 9
     # bwrap reports a signalled child as exit 128+signal, not a negative returncode
@@ -208,9 +218,13 @@ def run_tool(tool_dir, in_dir, out_dir, payload, timeout, work, network=False, w
     else:
         try:
             doc = json.loads(out)
-        except ValueError:
+        except (ValueError, RecursionError):
             return 6
-    sys.stdout.write(json.dumps({"output": doc, "files": files}, separators=(",", ":")))
+    try:
+        reply = json.dumps({"output": doc, "files": files}, separators=(",", ":"))
+    except RecursionError:
+        return 6
+    sys.stdout.write(reply)
     return 0
 
 

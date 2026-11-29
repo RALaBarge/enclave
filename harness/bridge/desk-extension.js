@@ -148,7 +148,9 @@ const safeTail = (s) => (s.length && isLow(s.charCodeAt(0)) ? s.slice(1) : s);
 
 function cut(text, cap, total, hint) {
 	if (text.length <= cap) return text;
-	const body = Math.max(0, cap - marker(text.length - cap, total, hint).length);
+	// Size the marker for the largest count it can hold (everything elided): the real count has at least as many digits as
+	// text.length - cap, so sizing it with that could leave the result a few characters over the cap.
+	const body = Math.max(0, cap - marker(text.length, total, hint).length);
 	if (body <= 0) return safeHead(text.slice(0, cap));
 	const headLen = Math.floor(body * HEAD_RATIO);
 	const tailLen = body - headLen;

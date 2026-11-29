@@ -120,7 +120,9 @@ def _cut(text: str, cap: int, total: int, *, hint: str) -> str:
     """
     if len(text) <= cap:
         return text
-    body = max(0, cap - len(marker(len(text) - cap, total, hint=hint)))
+    # Size the marker for the largest count it can hold (everything elided): the real count has at least as many digits as
+    # len(text) - cap, so sizing it with that could leave the result a few characters over the cap.
+    body = max(0, cap - len(marker(len(text), total, hint=hint)))
     if body <= 0:
         return text[:cap]
     head_len = int(body * HEAD_RATIO)

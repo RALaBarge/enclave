@@ -58,6 +58,18 @@ class Fake(BaseHTTPRequestHandler):
                                "two_cents": "mine"})
         elif model == "synth/prose":
             text = "I cannot produce JSON, sorry"
+        elif model == "synth/braces":      # JSON with prose, and a brace, on both sides
+            text = ('Here {is} it:\n' + json.dumps({"synthesis": "clean", "agreement": "a", "differences": "d", "two_cents": "t"})
+                    + "\nNote: {ok}")
+        elif model in ("m/parts", "m/number", "m/nullchoice"):
+            content = {"m/parts": [{"type": "image", "text": None}, {"type": "text", "text": "partial "}, "stray", {"type": "text", "text": 7}],
+                       "m/number": 123, "m/nullchoice": None}[model]
+            out = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
         else:
             text = "GOOD answer" if model == "m/good" else "meh"
         out = json.dumps({"choices": [{"message": {"content": text}}]}).encode()
@@ -120,6 +132,41 @@ class FanoutTest(unittest.TestCase):
         self.assertNotIn("scores", s)
         # every model's full reply is returned, in the order asked, for side-by-side comparison
         self.assertEqual([(x["name"], x["text"]) for x in out["answers"]], [("a", "meh"), ("g", "GOOD answer"), ("c", "meh")])
+    def test_one_providers_odd_reply_is_that_models_error_not_everyones(self):
+        out = self.ok({"prompt": "q", "stubs": [{"name": "g", "model": "m/good"}, {"name": "p", "model": "m/parts"},
+                                                {"name": "n", "model": "m/number"}, {"name": "z", "model": "m/nullchoice"}],
+                       "synthesizer": {"backend": "none"}})
+        by = {a["name"]: a for a in out["answers"]}
+        self.assertEqual(by["g"]["text"], "GOOD answer")
+        self.assertEqual((by["p"]["ok"], by["p"]["text"]), (True, "partial"))      # the text parts survive, the rest is ignored
+        self.assertFalse(by["n"]["ok"])
+        self.assertFalse(by["z"]["ok"])
+        self.assertEqual(out["ok_count"], 2)
+
+    def test_a_synthesis_inside_prose_with_braces_is_found(self):
+        out = self.ok({"prompt": "q", "stubs": [{"name": "g", "model": "m/good"}], "synthesizer": {"model": "synth/braces"}})
+        self.assertEqual((out["synthesizer"]["error"], out["synthesizer"]["synthesis"]), ("", "clean"))
+
+    def test_a_bad_request_is_refused_before_any_model_is_paid_for(self):
+        for label, req in [("unknown backend", {"prompt": "q", "synthesizer": {"backend": "magic"}}),
+                           ("synthesizer not an object", {"prompt": "q", "synthesizer": "x"}),
+                           ("synthesizer model not a string", {"prompt": "q", "synthesizer": {"model": 5}}),
+                           ("stub with no model", {"prompt": "q", "stubs": [{"name": "a"}]}),
+                           ("stub not an object", {"prompt": "q", "stubs": ["a"]}),
+                           ("stubs not a list", {"prompt": "q", "stubs": {"name": "a"}}),
+                           ("timeout not a number", {"prompt": "q", "timeout_s": "soon"}),
+                           ("timeout infinite", {"prompt": "q", "timeout_s": float("inf")}),
+                           ("negative timeout", {"prompt": "q", "timeout_s": -5}),
+                           ("max_tokens text", {"prompt": "q", "max_tokens": "lots"}),
+                           ("temperature text", {"prompt": "q", "temperature": "hot"}),
+                           ("system not a string", {"prompt": "q", "system": 5}),
+                           ("the input is a list", [])]:
+            with self.subTest(label):
+                p = self.run_tool(req)
+                self.assertEqual(p.returncode, 1, p.stdout)
+                self.assertNotIn("Traceback", p.stderr)
+                self.assertEqual(Fake.seen, [])                      # not one request went out
+
     def test_request_bodies_are_identical_except_for_model(self):
         self.ok({"prompt": "q", "system": "be brief", "max_tokens": 50, "temperature": 0.3,
                  "stubs": [{"name": "a", "model": "m/a"}, {"name": "b", "model": "m/b", "key": "other"}], "synthesizer": {"model": "synth/x"}})

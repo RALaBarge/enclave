@@ -350,6 +350,14 @@ class RunOnSbx(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 5)
         self.assertTrue(self.gone())
 
+    def test_a_big_request_to_a_sandbox_that_never_reads_is_still_a_timeout(self):
+        # 200 KiB is past the pipe buffer; the old synchronous write blocked here, outside wall_timeout, holding the lane.
+        sbx_broker.ssh_cmd = lambda: [sys.executable, "-c", "import time\ntime.sleep(30)\n"]
+        t0 = time.monotonic()
+        r = sbx_broker.run_on_sbx({"tool": "greet", "input": {"blob": "x" * 200000}, "files": {}, "timeout_s": 1}, wall_timeout=1)
+        self.assertEqual(r, ("timeout", b""))
+        self.assertLess(time.monotonic() - t0, 5)
+
     def test_exit_codes_become_reasons_and_no_sandbox_text_comes_back(self):
         for rc, want in [(9, "sandbox_timeout"), (7, "bwrap_failed"), (21, "gate_refused"), (255, "ssh_failed"),
                          (42, "rc42")]:

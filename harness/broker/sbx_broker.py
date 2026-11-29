@@ -374,11 +374,21 @@ def run_on_sbx(request, wall_timeout):
 
     t = threading.Thread(target=reader, daemon=True)
     t.start()
-    try:
-        p.stdin.write(json.dumps(request).encode())
-        p.stdin.close()
-    except BrokenPipeError:
-        pass
+
+    def feed():
+        # Off the handler thread: a request over the pipe buffer (64 KiB) to a stalled ssh would block this write for good,
+        # past wall_timeout, with the serial lane held.
+        try:
+            p.stdin.write(json.dumps(request).encode())
+        except OSError:
+            pass
+        finally:
+            try:
+                p.stdin.close()
+            except OSError:
+                pass
+
+    threading.Thread(target=feed, daemon=True).start()
     try:
         p.wait(timeout=wall_timeout)
     except subprocess.TimeoutExpired:

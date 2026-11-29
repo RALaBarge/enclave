@@ -93,4 +93,4 @@ execution:
   timeout_ms: 200000   # up to 90 s for the answers, then up to 90 s for the synthesizer, plus margin
 
 integrity:
-  run_sha256: "efd64cf170f806e8ac9b516ed0f215652e4eb91331a4661f66aca5f8ee060c7d"
+  run_sha256: "dbfa4b014ae8efda95398d102e29dd325d19734e70471c58e7778f367bf4d176"

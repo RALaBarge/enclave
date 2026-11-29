@@ -141,6 +141,21 @@ class Stub(unittest.TestCase):
         self.assertTrue(err.startswith("sbx stub failed:"), err)
         self.assertEqual(os.listdir(self.out_dir), [])
 
+    def test_a_bad_envelope_leaves_no_partial_files(self):
+        # The good file comes first in the reply; the failure is after it (no "output", or a later file that is not base64).
+        for doc in ({"files": {"a.txt": "aGk="}},
+                    {"output": None, "files": {"a.txt": "aGk=", "b.txt": "!!!"}},
+                    {"output": None, "files": {"a.txt": "aGk=", "../b.txt": "aGk="}},
+                    {"output": None, "files": [("a.txt", "aGk=")]}):
+            with self.subTest(doc=str(doc)[:40]):
+                self.answer = http(200, doc)
+                self.requests.clear()
+                if os.path.exists(self.sock):
+                    os.unlink(self.sock)
+                rc, out, _ = self.run_stub()
+                self.assertEqual((rc, out), (1, ""))
+                self.assertEqual(os.listdir(self.out_dir), [])
+
     def test_a_reply_that_is_not_json_or_not_an_envelope_fails(self):
         for body in (b"<html>oops</html>", b'{"output": 1}', b'{"files": {}}', b"[]"):
             with self.subTest(body=body):

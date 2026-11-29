@@ -42,11 +42,12 @@ def call(method, path, token=None, body=None):
             return json.loads(r.read(4 * 1024 * 1024))
     except urllib.error.HTTPError as e:
         try:
-            msg = json.loads(e.read(4096)).get("error", "")
-        except ValueError:
+            err = json.loads(e.read(4096))
+            msg = err.get("error", "") if isinstance(err, dict) else ""
+        except (ValueError, RecursionError):
             msg = ""
-        raise Fail("Loom said %d %s" % (e.code, msg))
-    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise Fail("Loom said %d %s" % (e.code, str(msg)[:200]))
+    except (urllib.error.URLError, OSError, ValueError, RecursionError) as e:
         raise Fail("Loom unreachable: %s" % e)
 
 
@@ -99,7 +100,7 @@ def desk():
     try:
         try:
             args = json.load(sys.stdin)
-        except ValueError:
+        except (ValueError, RecursionError):
             args = None
         if not isinstance(args, dict):
             raise Fail("the input must be one JSON object")
@@ -108,7 +109,7 @@ def desk():
             if op in ("push", "pop") else None
         out = run(op, args, token, "agent")
         out["ok"], out["error"] = True, ""
-    except (Fail, KeyError, TypeError, ValueError, AttributeError) as e:   # the rest: a field missing in a reply
+    except (Fail, KeyError, TypeError, ValueError, AttributeError, RecursionError, OverflowError) as e:   # the rest: a field missing in a reply
         msg = str(e) if isinstance(e, Fail) else "bad input or Loom reply (%s: %s)" % (type(e).__name__, e)
         out = {"op": str(args.get("op", ""))[:16] if isinstance(args, dict) else "", "ok": False, "error": msg[:300]}
     json.dump(out, sys.stdout)
@@ -136,6 +137,17 @@ def cli(argv):
     except Fail as e:
         print("memq: %s" % e, file=sys.stderr)
         return 1
+    except (KeyError, TypeError, ValueError, AttributeError, RecursionError) as e:    # a field missing in Loom's reply
+        print("memq: unexpected reply from Loom (%s)" % type(e).__name__, file=sys.stderr)
+        return 1
+    try:
+        return show(a, out)
+    except (KeyError, TypeError, AttributeError):
+        print("memq: unexpected reply from Loom", file=sys.stderr)
+        return 1
+
+
+def show(a, out):
     if a["op"] == "list":
         for e in out["entries"]:
             print("%s  %-8s %-8s %s" % (e["id"], e["status"], e["by"], e["text"].replace("\n", " ")[:120]))

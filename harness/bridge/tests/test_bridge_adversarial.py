@@ -146,6 +146,60 @@ class Plain(HostilePi):
         self.assertTrue(head.startswith(b"HTTP/1.1 400"), head[:80])
         self.assertEqual(req(self.base, "/sessions")[1], [])
 
+    def raw(self, payload):
+        """Send bytes on one socket, read until the server closes it (or 3 s), return everything it said."""
+        host, port = self.base.split("//")[1].split(":")
+        with socket.create_connection((host, int(port)), timeout=3) as c:
+            c.sendall(payload)
+            data = b""
+            try:
+                while True:
+                    chunk = c.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+            except socket.timeout:
+                self.fail("the connection stayed open after a refused request: %r" % data[:200])
+        return data
+
+    def test_a_refused_post_does_not_leave_its_body_to_be_parsed_as_the_next_request(self):
+        smuggled = b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        for label, head in (("oversize", b"POST /sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\n\r\n" % (S.MAX_BODY + 1)),
+                            ("bad host", b"POST /sessions HTTP/1.1\r\nHost: evil.example\r\nContent-Length: %d\r\n\r\n" % len(smuggled)),
+                            ("not found", b"POST /nope HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\n\r\n" % len(smuggled)),
+                            ("chunked", b"POST /nope HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n")):
+            with self.subTest(label):
+                data = self.raw(head + smuggled)
+                self.assertEqual(data.count(b"HTTP/1.1 "), 1, data[:300])
+
+    def test_an_inbox_item_is_delivered_once_however_often_it_is_asked(self):
+        s = self.session()
+        item = self.app.inbox.add(from_node="n", from_instance="i", from_session="", to_session=None, text="hello")
+        results = []
+
+        def go():
+            results.append(req(self.base, "/inbox/%s/deliver" % item["id"], "POST", {"session": s.id})[0])
+
+        threads = [threading.Thread(target=go) for _ in range(6)]
+        [t.start() for t in threads]
+        [t.join(10) for t in threads]
+        self.assertEqual(sorted(results), [200] + [409] * 5)
+        self.assertEqual(len(self.received("prompt")), 1)                     # Pi saw the peer message once
+        self.assertEqual(req(self.base, "/inbox/%s/deliver" % item["id"], "POST", {"session": s.id})[0], 409)
+        self.assertEqual(req(self.base, "/inbox/%s/dismiss" % item["id"], "POST", {})[0], 409)   # delivered stays delivered
+        self.assertEqual(req(self.base, "/inbox")[1][0]["state"], "delivered")
+
+    def test_a_dismissed_item_cannot_be_delivered_and_a_failed_delivery_can_be_retried(self):
+        s = self.session()
+        gone = self.app.inbox.add(from_node="n", from_instance="i", from_session="", to_session=None, text="x")
+        self.assertEqual(req(self.base, "/inbox/%s/dismiss" % gone["id"], "POST", {})[0], 200)
+        self.assertEqual(req(self.base, "/inbox/%s/deliver" % gone["id"], "POST", {"session": s.id})[0], 409)
+        self.assertEqual(self.received("prompt"), [])
+        retry = self.app.inbox.add(from_node="n", from_instance="i", from_session="", to_session=None, text="y")
+        self.assertEqual(req(self.base, "/inbox/%s/deliver" % retry["id"], "POST", {"session": "nope"})[0], 404)
+        self.assertEqual(req(self.base, "/inbox?state=pending")[1][0]["id"], retry["id"])       # still pending
+        self.assertEqual(req(self.base, "/inbox/%s/deliver" % retry["id"], "POST", {"session": s.id})[0], 200)
+
     def test_sse_ids_keep_counting_past_the_ring_so_a_client_sees_the_gap(self):
         saved = B.EVENT_RING
         B.EVENT_RING = 4
@@ -234,6 +288,58 @@ class BigLine(HostilePi):
         self.assertEqual(self.types(s), ["agent_start", "agent_settled"])   # no fragment published as an event
         self.assertTrue(any("over 100000 bytes" in e for e in s.stderr), list(s.stderr))
         self.assertTrue(s.call({"type": "get_state"}, timeout=3)["success"])
+
+
+class OversizeTail(unittest.TestCase):
+    """The reader on a bare pipe, so the byte boundaries are exact. An oversize line's tail must be skipped to its
+    newline: before, the buffer was cleared and whatever followed was parsed from the start as a fresh line."""
+
+    def setUp(self):
+        saved = B.MAX_LINE
+        B.MAX_LINE = 10
+        self.addCleanup(setattr, B, "MAX_LINE", saved)
+        self.r, self.w = os.pipe()
+        self.lines = []
+
+        class Probe(B.Session):
+            def _handle_line(s, raw):
+                self.lines.append(raw)
+
+            def publish(s, ev):
+                pass
+
+        s = Probe.__new__(Probe)
+        s._out_fd, s._rbuf, s._dropping = self.r, bytearray(), False
+        s.stderr, s.proc, s.exited, s.on_exit, s.channel = [], None, None, None, None
+        s._pending_cv = threading.Condition()
+        self.s = s
+        self.t = threading.Thread(target=s._read_stdout, daemon=True)
+        self.t.start()
+
+    def finish(self):
+        os.close(self.w)
+        self.t.join(5)
+        self.assertFalse(self.t.is_alive())
+
+    def test_the_rest_of_an_oversize_line_is_not_parsed_as_a_message(self):
+        os.write(self.w, b"x" * 11)                              # over the limit, no newline: cleared whole
+        wait_for(lambda: self.s._dropping)
+        os.write(self.w, b'{"type":"agent_settled"}\n')          # still the same line
+        wait_for(lambda: not self.s._dropping)
+        os.write(self.w, b'{"type":"next"}\n')                   # a real next line
+        wait_for(lambda: self.lines)
+        self.finish()
+        self.assertEqual(self.lines, [b'{"type":"next"}'])
+
+    def test_an_oversize_line_spread_over_many_writes_is_one_discard(self):
+        for _ in range(5):
+            os.write(self.w, b"y" * 11)
+            time.sleep(0.02)
+        os.write(self.w, b"tail\n" + b'{"type":"next"}\n')
+        wait_for(lambda: self.lines)
+        self.finish()
+        self.assertEqual(self.lines, [b'{"type":"next"}'])
+        self.assertTrue(self.s.stderr)                           # the discard was logged
 
 
 class Cutoff(HostilePi):

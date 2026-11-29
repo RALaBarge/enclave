@@ -8,7 +8,7 @@
 //   node --test harness/bridge/tests/desk-extension-inline.test.mjs
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -105,17 +105,29 @@ test("the JS copy and the Python reference make the same decision", () => {
 		{ matches: Array.from({ length: 500 }, (_, i) => `f.py:${i}:${"d".repeat(4000)}`), truncated: true },
 	];
 	for (const fixture of fixtures) {
-		const out = execFileSync("python3", [inlinePy, String(BUDGET), "--json"], {
-			input: JSON.stringify(fixture),
-			encoding: "utf8",
-			stdio: ["pipe", "pipe", "pipe"],
-		});
+		const r = spawnSync("python3", [inlinePy, String(BUDGET), "--json"], { input: JSON.stringify(fixture), encoding: "utf8" });
+		assert.equal(r.status, 0, r.stderr);
+		const out = r.stdout;
+		const stderr = r.stderr;
 		const js = inlineApply(fixture, BUDGET);
-		// The two agree on which fields were cut and on how many items went, which is the decision that matters.
-		// Sizes differ by key order and JSON escaping, so they are compared as a bound, not an equality.
-		assert.ok(js.info.fields_elided.length > 0);
-		assert.ok(js.info.elided_chars > 0);
-		assert.ok(out.length <= BUDGET, `python output ${out.length} exceeds the budget`);
-		assert.ok(js.info.final_chars <= BUDGET + 1000);
+		// stderr carries the Python side's decision as JSON; the fixtures are ASCII, so code points and code units agree.
+		const py = JSON.parse(stderr.trim());
+		assert.ok(js.info.fields_elided.length > 0 || js.info.items_elided > 0);
+		assert.deepEqual(js.info.fields_elided, py.fields_elided);
+		assert.equal(js.info.items_elided, py.items_elided);
+		assert.equal(js.info.hard_cut, py.hard_cut);
+		assert.equal(js.info.final_chars, py.final_chars);
+		assert.ok(out.length <= BUDGET + 1, `python output ${out.length} exceeds the budget`);
+	}
+});
+
+test("a cut never lands over the cap, whatever digit count the marker needs", () => {
+	// The marker's number grows a digit at some lengths; sized from the wrong count the result ran a few characters over.
+	for (const cap of [1000, 4000, 16000]) {
+		for (let extra = 0; extra < 300; extra++) {
+			const text = "w".repeat(cap + 1 + extra);
+			const { text: out } = inlineText(text, cap);
+			assert.ok(out.length <= cap, `cap ${cap}, ${text.length} chars in, ${out.length} out`);
+		}
 	}
 });

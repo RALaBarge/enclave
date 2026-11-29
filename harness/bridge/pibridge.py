@@ -253,6 +253,7 @@ class Session:
         self._in_fd: int | None = None
         self._out_fd: int | None = None
         self._rbuf = bytearray()
+        self._dropping = False       # inside an oversized stdout line: skip to its newline
         self._pipe = False
         self._reader: threading.Thread | None = None
         self._err_reader: threading.Thread | None = None
@@ -356,6 +357,8 @@ class Session:
             if not chunk:
                 raise RpcError("rpc channel closed")
             self._rbuf += chunk
+            if len(self._rbuf) > MAX_LINE and self._rbuf.find(b"\n") < 0:
+                raise RpcError("reattach probe: a line over %d bytes" % MAX_LINE)
             while True:
                 nl = self._rbuf.find(b"\n")
                 if nl < 0:
@@ -379,6 +382,15 @@ class Session:
             if not chunk:
                 break
             self._rbuf += chunk
+            if self._dropping:
+                # Inside an oversized line: throw bytes away up to and including its newline, so the tail of that line is
+                # never parsed as a message of its own.
+                nl = self._rbuf.find(b"\n")
+                if nl < 0:
+                    self._rbuf.clear()
+                    continue
+                del self._rbuf[:nl + 1]
+                self._dropping = False
             while True:
                 nl = self._rbuf.find(b"\n")
                 if nl < 0:
@@ -389,6 +401,7 @@ class Session:
             if len(self._rbuf) > MAX_LINE:
                 self.stderr.append("stdout line over %d bytes; discarded" % MAX_LINE)
                 self._rbuf.clear()
+                self._dropping = True
         code = self.proc.wait() if self.proc is not None else -1
         self.exited = code
         self.publish({"type": "bridge_session_exit", "code": code})

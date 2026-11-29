@@ -49,6 +49,10 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), msg, file=sys.stderr, flush=True)
 
 
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+MAX_REPLY = 64 * 1024
+
+
 def lockdown():
     """Ask the console to make sure the session profile is active."""
     try:
@@ -62,17 +66,20 @@ def lockdown():
         CONSOLE + "/api/fw/lockdown", data=b"{}", method="POST",
         headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-            doc = json.load(r)
+        # No proxy, whatever HTTP_PROXY says: the tighten token goes to the console on loopback and nowhere else.
+        with OPENER.open(req, timeout=TIMEOUT) as r:
+            doc = json.loads(r.read(MAX_REPLY))
     except urllib.error.HTTPError as e:
         detail = ""
         try:
-            detail = json.loads(e.read() or b"{}").get("error", "")
-        except ValueError:
+            err = json.loads(e.read(MAX_REPLY) or b"{}")
+            detail = err.get("error", "") if isinstance(err, dict) else ""
+            detail = detail if isinstance(detail, str) else ""
+        except (ValueError, RecursionError):
             pass
-        raise RuntimeError("console answered %d%s" % (e.code, ": " + detail if detail else ""))
-    except (OSError, ValueError) as e:
-        raise RuntimeError("%s: %s" % (type(e).__name__, e))
+        raise RuntimeError("console answered %d%s" % (e.code, ": " + detail[:200] if detail else ""))
+    except (OSError, ValueError, RecursionError) as e:
+        raise RuntimeError("%s: %s" % (type(e).__name__, str(e)[:200]))
     # A 200 alone proves nothing: another process on the console's port, or a console bug, would pass. The answer has
     # to say the session profile is the one in force.
     if not isinstance(doc, dict) or doc.get("profile") != "session":

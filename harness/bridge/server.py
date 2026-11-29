@@ -83,6 +83,10 @@ class TooLarge(Exception):
     """A file over MAX_FILE, in either direction."""
 
 
+class Conflict(Exception):
+    """An inbox item that is not in a state the action applies to (already delivered, being delivered, dismissed)."""
+
+
 # Paths a session may not use as its cwd or reach through the file endpoints. The listener is loopback-only
 # and unauthenticated, so any local process may create a session; the file
 # endpoints serve whatever the session's cwd contains, as the bridge's own
@@ -292,10 +296,20 @@ class App:
         if not s:
             raise KeyError("no such session")
         text = P.envelope(item)
-        self.lockdown()
-        r = s.call({"type": "prompt", "message": text, "streamingBehavior": "followUp"})
+        # One delivery at a time per item: a retry after a timeout, two clicks, or a dismissed item must not put the same
+        # untrusted message into Pi twice.
+        if not self.inbox.transition(item, ("pending",), "delivering"):
+            raise Conflict("inbox item is %s, not pending" % item["state"])
+        try:
+            self.lockdown()
+            r = s.call({"type": "prompt", "message": text, "streamingBehavior": "followUp"})
+        except BaseException:
+            self.inbox.transition(item, ("delivering",), "pending")
+            raise
         if r.get("success"):
-            item["state"], item["delivered_to"] = "delivered", sid
+            self.inbox.transition(item, ("delivering",), "delivered", delivered_to=sid)
+        else:
+            self.inbox.transition(item, ("delivering",), "pending")
         return r
 
 
@@ -355,19 +369,34 @@ def make_handler(app: App):
                 raise ValueError("bad Content-Length")
             if n > MAX_BODY:
                 raise ValueError("body too large")
-            doc = json.loads(self.rfile.read(n) or b"{}") if n else {}
+            raw = self.rfile.read(n) if n else b""
+            self._body_read = True
+            doc = json.loads(raw or b"{}") if n else {}
             if not isinstance(doc, dict):
                 raise ValueError("body must be a JSON object")
             return doc
 
         def _route(self, method):
+            # A request whose body was not read (refused by the guard, too large, a 404) would otherwise leave those bytes
+            # on the keep-alive socket, to be parsed as the next request. Close instead.
+            self._body_read = False
+            try:
+                self._route_inner(method)
+            finally:
+                if not self._body_read and (self.headers.get("Transfer-Encoding")
+                                            or (self.headers.get("Content-Length") or "0").strip() not in ("", "0")):
+                    self.close_connection = True
+
+        def _route_inner(self, method):
             if not self._guard():
                 return
             u = urlparse(self.path)
-            if method == "GET" and u.path.startswith("/ui"):
-                return self._ui(u.path)
             try:
+                if method == "GET" and u.path.startswith("/ui"):
+                    return self._ui(u.path)
                 self._dispatch(method, u.path.rstrip("/") or "/", parse_qs(u.query))
+            except Conflict as e:
+                self._json(409, {"error": str(e)})
             except KeyError as e:
                 self._json(404, {"error": str(e).strip("'")})
             except Forbidden as e:
@@ -457,6 +486,7 @@ def make_handler(app: App):
                             raise ValueError("request body ended early")
                         f.write(chunk)
                         left -= len(chunk)
+                    self._body_read = True
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(tmp, target)          # the old file stays whole until the new one is complete
@@ -591,13 +621,14 @@ def make_handler(app: App):
                 if not item:
                     raise KeyError("no such inbox item")
                 if mm.group(2) == "dismiss":
-                    item["state"] = "dismissed"
-                    return self._json(200, item)
+                    if not app.inbox.transition(item, ("pending",), "dismissed"):
+                        raise Conflict("inbox item is %s, not pending" % item["state"])
+                    return self._json(200, app.inbox.snapshot(item))
                 sid = self._body().get("session") or item.get("to_session")
                 if not sid:
                     raise ValueError("need 'session' to deliver to")
                 r = app.deliver(item, sid)
-                return self._json(200 if r.get("success") else 502, {"item": item, "pi": r})
+                return self._json(200 if r.get("success") else 502, {"item": app.inbox.snapshot(item), "pi": r})
             self._json(404, {"error": "not found"})
 
         def _sse(self, s, q):

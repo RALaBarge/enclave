@@ -115,11 +115,17 @@ try:
     finally:
         conn.close()
     resp = json.loads(raw)
+    # Check and decode everything first: a bad envelope must not leave half the output files on disk.
+    if not isinstance(resp, dict) or "output" not in resp or not isinstance(resp.get("files"), dict):
+        raise ValueError("bad envelope")
+    decoded = {}
     for name, b64 in resp["files"].items():
         if not NAME_RE.fullmatch(name):
             raise ValueError("bad name")
+        decoded[name] = base64.b64decode(b64, validate=True)
+    for name, data in decoded.items():
         with open(os.path.join(OUT_DIR, name), "wb") as f:
-            f.write(base64.b64decode(b64, validate=True))
+            f.write(data)
     if resp["output"] is not None or not resp["files"]:
         json.dump(resp["output"], sys.stdout)  # output-file tools print nothing, like the originals
 except BrokerError as e:

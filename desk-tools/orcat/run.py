@@ -74,16 +74,18 @@ def get(base, headers, path, query=None):
         die(f"orcat: {e.__class__.__name__} reaching OpenRouter for {path}"[:400])
 
 
-def clip(v, n=MAX_STR):
+def clip(v, n=MAX_STR, depth=8):
     """Strings are cut, numbers and bools pass, anything nested is reduced to what it holds, depth-limited."""
     if isinstance(v, str):
         return v if len(v) <= n else v[:n] + "…"
     if isinstance(v, (int, float, bool)) or v is None:
         return v
+    if depth <= 0:
+        return None
     if isinstance(v, list):
-        return [clip(x, n) for x in v[:30]]
+        return [clip(x, n, depth - 1) for x in v[:30]]
     if isinstance(v, dict):
-        return {str(k)[:60]: clip(x, n) for k, x in list(v.items())[:30]}
+        return {str(k)[:60]: clip(x, n, depth - 1) for k, x in list(v.items())[:30]}
     return str(v)[:n]
 
 
@@ -165,7 +167,8 @@ def op_endpoints(base, headers, req):
     eps = (data.get("endpoints") if isinstance(data, dict) else None) or []
     keep = ("provider_name", "name", "tag", "quantization", "context_length", "max_completion_tokens", "max_prompt_tokens",
             "pricing", "uptime_last_30m", "supported_parameters", "status")
-    return [clip({k: e.get(k) for k in keep if k in e}) for e in eps if isinstance(e, dict)][:MAX_ITEMS], False
+    rows = [e for e in eps if isinstance(e, dict)]
+    return [clip({k: e.get(k) for k in keep if k in e}) for e in rows[:MAX_ITEMS]], len(rows) > MAX_ITEMS
 
 
 def op_providers(base, headers, req):
@@ -209,8 +212,9 @@ def check(req):
     op = req.get("op")
     if op not in OPS:
         die("orcat: op must be one of " + ", ".join(OPS))
-    if op in ("model", "endpoints") and not (isinstance(req.get("id"), str) and MODEL_ID.fullmatch(req["id"])):
-        die("orcat: id must look like author/slug")
+    if op in ("model", "endpoints") and not (isinstance(req.get("id"), str) and MODEL_ID.fullmatch(req["id"])
+                                             and not {".", ".."} & set(req["id"].split("/"))):
+        die("orcat: id must look like author/slug")      # "." and ".." are dot segments: ../credits would walk out of /models
     if op == "generation" and not (isinstance(req.get("id"), str) and GEN_ID.fullmatch(req["id"])):
         die("orcat: id is not a generation id")
     if op == "models":

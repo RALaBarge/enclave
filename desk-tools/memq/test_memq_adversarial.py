@@ -107,6 +107,29 @@ class Hostile(MemqTest):
                 out = self.desk(args)
                 self.assertIs(out["ok"], False)
 
+    def test_loom_errors_of_an_odd_shape_are_reported_in_desk_mode(self):
+        for label, reply in (("a list", []), ("a string", "boom"), ("error is an object", {"error": {"a": 1}}),
+                             ("error is long", {"error": "e" * 5000})):
+            with self.subTest(label):
+                Fake.reply["/proposals"] = (500, reply)
+                out = self.desk({"op": "push", "text": "x"})
+                self.assertIs(out["ok"], False)
+                self.assertLessEqual(len(out["error"]), 300)
+
+    def test_the_cli_reports_a_bad_loom_reply_instead_of_a_traceback(self):
+        tok = os.path.join(self.dir, "memq.token")
+        for path, reply, argv in (("/proposals", {}, ["push", "x"]), ("/proposals", (500, [])[1], ["push", "x"]),
+                                  ("/proposals/pop", {}, ["pop"]), ("/memories/search", {"results": [{"id": "a"}]}, ["search", "q"]),
+                                  ("/proposals", {"proposals": [{"id": 1}]}, ["list"])):
+            with self.subTest(argv=argv, reply=reply):
+                Fake.reply[path] = (500 if reply == [] else 200, reply)
+                err = io.StringIO()
+                with mock.patch.dict(os.environ, {"MEMQ_TOKEN_FILE": tok}), redirect_stdout(io.StringIO()), \
+                        mock.patch.object(sys, "stderr", err):
+                    rc = M.cli(argv)
+                self.assertEqual(rc, 1)
+                self.assertTrue(err.getvalue().startswith("memq:"), err.getvalue())
+
     @unittest.expectedFailure
     def test_a_pushed_secret_does_not_reach_the_queue_verbatim(self):
         """Design open: nothing redacts proposals (loomship redacts events only). Whether memq, Loom or the

@@ -77,7 +77,9 @@ class HostileConsole(unittest.TestCase):
             f.write("tok-adversarial\n")
         env = dict(os.environ, SBX_GATE_SOCKET=self.sock, SBX_GATE_TOKEN_FILE=token, SBX_GATE_TIMEOUT="1",
                    SBX_GATE_CONSOLE="http://127.0.0.1:%d" % self.console.server_address[1],
-                   SBX_GATE_SOCKET_GROUP="nogroup-xyz")
+                   SBX_GATE_SOCKET_GROUP="nogroup-xyz",
+                   # A proxy that refuses connections: the gate reaches the console only if it ignores these.
+                   HTTP_PROXY="http://127.0.0.1:1", http_proxy="http://127.0.0.1:1", ALL_PROXY="http://127.0.0.1:1")
         self.proc = subprocess.Popen([sys.executable, "-B", GATE], env=env, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (self.proc.kill(), self.proc.wait(5)))
@@ -100,6 +102,20 @@ class HostileConsole(unittest.TestCase):
                 Console.answer = (200, body)
                 code, _ = lockdown(self.sock)
                 self.assertEqual(code, 502)
+
+    def test_an_error_or_a_reply_of_an_odd_shape_is_a_502_never_a_dropped_connection(self):
+        deep = b"[" * 10000 + b"]" * 10000
+        for label, answer in [("500 with a list", (500, [])), ("500 with a string", (500, "err")),
+                              ("500 with a non-string error", (500, {"error": {"a": 1}})),
+                              ("200 nested past the decoder", (200, deep)), ("500 nested past the decoder", (500, deep)),
+                              ("200 a huge body", (200, b'{"profile":"session","pad":"' + b"x" * 200000 + b'"}'))]:
+            with self.subTest(label):
+                Console.answer = answer
+                code, body = lockdown(self.sock)                  # a dropped connection would raise here
+                self.assertEqual(code, 502, body)
+                self.assertNotIn("tok-adversarial", json.dumps(body))
+        Console.answer = (200, {"profile": "session", "changed": False})
+        self.assertEqual(lockdown(self.sock)[0], 200)             # and the gate is still serving
 
     def test_a_200_that_is_not_json_is_a_refusal(self):
         Console.answer = (200, b"<html>ok</html>")

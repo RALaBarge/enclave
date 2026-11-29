@@ -43,6 +43,12 @@ class Fake(BaseHTTPRequestHandler):
         elif path == "/api/v1/models/a/cheap/endpoints":
             doc = {"data": {"endpoints": [{"provider_name": "P1", "quantization": "fp8", "context_length": 8000,
                                            "pricing": {"prompt": "0.000001"}, "uptime_last_30m": 99.5, "secret": "no"}]}}
+        elif path == "/api/v1/models/f/many/endpoints":
+            deep = cur = {}
+            for _ in range(5000):
+                cur["x"] = {}
+                cur = cur["x"]
+            doc = {"data": {"endpoints": [{"provider_name": "P%d" % i, "pricing": deep} for i in range(150)]}}
         elif path == "/api/v1/providers":
             doc = {"data": [{"name": "P1", "slug": "p1", "privacy_policy_url": "https://p1/priv"}]}
         elif path == "/api/v1/credits":
@@ -120,6 +126,18 @@ class Orcat(unittest.TestCase):
         r = self.ok({"op": "endpoints", "id": "a/cheap"})
         self.assertEqual(r["items"][0]["provider_name"], "P1")
         self.assertNotIn("secret", r["items"][0])
+
+    def test_endpoints_over_the_cap_say_so_and_deep_nesting_is_cut(self):
+        r = self.ok({"op": "endpoints", "id": "f/many"})
+        self.assertEqual((r["count"], r["truncated"]), (100, True))
+        self.assertLess(len(json.dumps(r)), 120_000)                 # 5000-deep nesting did not crash or pass through
+
+    def test_dot_segments_never_reach_the_server(self):
+        for i in ("../..", "../credits", "./a", "a/..", "a/.", "../x", "a/b/.."):
+            for op in ("model", "endpoints"):
+                p = self.run_tool({"op": op, "id": i})
+                self.assertNotEqual(p.returncode, 0, (op, i))
+                self.assertEqual(Fake.seen, [], (op, i))
 
     def test_providers_credits_generation(self):
         self.assertEqual(self.ok({"op": "providers"})["items"][0]["slug"], "p1")
