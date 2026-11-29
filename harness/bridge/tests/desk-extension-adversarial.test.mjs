@@ -147,3 +147,25 @@ test("a cut never splits a character in two", () => {
 		}
 	}
 });
+
+test("a job failing during polling is bounded, falsy results survive, and escaped strings stay under budget", async () => {
+	let n = 0;
+	handle = (req, res) => {
+		n += 1;
+		if (n === 1) return send(res, 202, { id: "j7", status: "queued" });
+		return send(res, 200, { id: "j7", status: "failed", error: "E".repeat(50_000) });
+	};
+	const err = await ext.deskCall("greet-sbx", {}).catch((e) => e);
+	assert.match(err.message, /failed/);
+	assert.ok(err.message.length <= 16000, `polled error is ${err.message.length} chars`);
+
+	for (const val of [false, 0, ""]) {
+		handle = (req, res) => send(res, 200, { id: "j8", status: "done", result: val });
+		assert.strictEqual(await ext.deskCall("greet-sbx", {}), val);
+	}
+
+	const escaped = ext.inlineText({ content: '"'.repeat(20_000), ok: true }, 1000);
+	assert.ok(escaped.text.length <= 1000, `escaped result is ${escaped.text.length} chars`);
+	const tiny = ext.inlineText("a".repeat(2000), 100);
+	assert.ok(tiny.text.length <= 100, `tiny budget result is ${tiny.text.length} chars`);
+});

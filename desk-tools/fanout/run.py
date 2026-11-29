@@ -246,8 +246,8 @@ def main():
     if req.get("system") is not None and not isinstance(req["system"], str):
         die("system must be a string")
     try:
-        timeout = int(req.get("timeout_s") or DEFAULT_TIMEOUT_S)
-        max_tokens = int(req["max_tokens"]) if req.get("max_tokens") else None
+        timeout = DEFAULT_TIMEOUT_S if req.get("timeout_s") is None else int(req["timeout_s"])
+        max_tokens = None if req.get("max_tokens") is None else int(req["max_tokens"])
         temperature = float(req["temperature"]) if req.get("temperature") is not None else None
     except (TypeError, ValueError, OverflowError):
         die("timeout_s, max_tokens and temperature must be numbers")

@@ -414,6 +414,27 @@ class DeskTest(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.assertIn(url, err.getvalue())
 
+    def test_call_rejects_a_job_id_with_a_trailing_newline(self):
+        self.desk.submit = (202, {"id": "job-1\n", "status": "queued"})
+        with self.assertRaises(DT.DeskDataError):
+            DT.call(self.base, "greet-sbx", {"name": "Ada"}, wait="1s")
+        self.assertEqual(len(self.desk.requests), 1)
+
+    def test_call_stops_polling_after_poll_s_and_rejects_canceled_jobs(self):
+        self.desk.submit = (202, {"id": "job-6", "status": "running"})
+        self.desk.routes[("GET", "/jobs/job-6/wait")] = (202, {"id": "job-6", "status": "running"})
+        t0 = DT.time.monotonic()
+        with self.assertRaises(DT.DeskError) as ctx:
+            DT.call(self.base, "greet-sbx", {"name": "Ada"}, wait="1s", poll_s=0.15)
+        self.assertLess(DT.time.monotonic() - t0, 2.0)
+        self.assertIn("still running", str(ctx.exception))
+        self.assertGreaterEqual(len([r for r in self.desk.requests if r["path"] == "/jobs/job-6/wait"]), 1)
+
+        self.desk.submit = (200, {"id": "job-7", "status": "canceled", "error": "operator canceled"})
+        with self.assertRaises(DT.DeskError) as ctx:
+            DT.call(self.base, "greet-sbx", {"name": "Ada"}, wait="1s")
+        self.assertIn("canceled", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

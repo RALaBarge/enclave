@@ -172,6 +172,19 @@ class Replay(Broker):
         # fullmatch is what the other name checks use.
         self.assertEqual(self.post(signed(job_id="job-nl\n"))[0], 400)
 
+    def test_a_full_token_store_fails_closed_with_503_and_recovers_after_expiry(self):
+        sbx_broker.used_tokens = sbx_broker.UsedTokens(limit=2)
+        self.assertEqual(self.post(signed(job_id="j1"))[0], 200)
+        self.assertEqual(self.post(signed(job_id="j2"))[0], 200)
+        self.assertEqual(self.post(signed(job_id="j3")), (503, {"error": "token_store_full"}))
+        self.assertEqual(len(self.ran), 2)
+
+        store = sbx_broker.UsedTokens(limit=1)
+        self.assertIs(store.claim("a", 1, 1000, 1000), True)
+        self.assertIsNone(store.claim("b", 1, 1000, 1000))
+        after = 1000 + sbx_broker.TOKEN_MAX_AGE_S + 1
+        self.assertIs(store.claim("b", 1, after, after), True)
+
 
 class JobsThatEndBadly(Broker):
     def test_a_run_that_raises_resets_the_sandbox_and_frees_the_lane(self):
@@ -258,6 +271,18 @@ class JobsThatEndBadly(Broker):
                 head += chunk
         self.assertTrue(head.startswith(b"HTTP/1.0 413"), head[:60])
         self.assertIn(b'"bad_size"', head)
+
+    def test_invalid_input_files_are_refused_before_spending_the_token(self):
+        doc = signed(job_id="bad-files")
+        for label, bad_files in [
+            ("17 files", {f"f{i}": "aGk=" for i in range(17)}),
+            ("path traversal", {"../escape": "aGk="}),
+            ("non-string content", {"a.txt": 123}),
+        ]:
+            with self.subTest(label):
+                self.assertEqual(self.post(dict(doc, files=bad_files)), (400, {"error": "bad_request"}))
+        self.assertEqual(self.ran, [])
+        self.assertEqual(self.post(doc)[0], 200)
 
 
 @unittest.skipIf(os.name == "nt", "AF_UNIX")

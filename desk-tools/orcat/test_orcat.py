@@ -196,6 +196,28 @@ class Orcat(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("openrouter", p.stderr)
 
+    def test_deeply_nested_json_input_is_refused_without_a_traceback(self):
+        p = self.run_tool(None, raw="[" * 10000 + "]" * 10000)
+        self.assertEqual(p.returncode, 1)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertEqual(Fake.seen, [])
+
+    def test_reply_over_max_out_is_halved_until_it_fits_and_marked_truncated(self):
+        saved = list(MODELS["data"])
+        try:
+            MODELS["data"] = [
+                {"id": f"m/item-{i:03d}", "name": "N" * 250, "context_length": 8000,
+                 "supported_parameters": [f"p{j}_" + "x" * 280 for j in range(25)]}
+                for i in range(25)
+            ]
+            r = self.ok({"op": "models", "limit": 25})
+            self.assertTrue(r["truncated"])
+            self.assertLess(r["count"], 25)
+            self.assertEqual(r["count"], len(r["items"]))
+            self.assertLessEqual(len(json.dumps(r)), 120_000)
+        finally:
+            MODELS["data"] = saved
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -283,7 +283,7 @@ def call(base_url: str, name: str, arguments, wait="45s", timeout=CALL_TIMEOUT, 
     while (wait and isinstance(job, dict) and job.get("status") in ("queued", "running")
            and time.monotonic() < deadline):
         job_id = job.get("id")
-        if not isinstance(job_id, str) or not JOB_ID_RE.match(job_id):
+        if not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id):
             raise DeskDataError(f"desk at {url} returned a bad job id {job_id!r}", url=url, payload=job)
         job = _request_json(base + "/jobs/" + job_id + "/wait?" + urlencode({"timeout": wait}), timeout=timeout)
     if not isinstance(job, dict):

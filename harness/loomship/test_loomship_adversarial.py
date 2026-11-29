@@ -369,6 +369,35 @@ class Hostile(Base):
 
 # ── 6. a misbehaving Loom ──────────────────────────────────────────
 
+    def test_a_deeply_nested_line_is_treated_as_unparsed_not_a_crash(self):
+        deep = b'{"type":"message","id":"d","a":' + b"[" * 10000 + b"]" * 10000 + b"}"
+        self.write([entries()[0], deep, entries()[5]])
+        self.assertTrue(self.ship())
+        self.assertIn("a5", self.ids())
+        unparsed = [e for e in self.loom.events.values() if e["type"] == "unparsed"]
+        self.assertEqual(len(unparsed), 1)
+        self.assertEqual(unparsed[0]["trust"], "untrusted")
+
+    def test_trailing_newlines_in_ids_and_words_are_not_accepted(self):
+        self.assertNotIn("\n", LS.safe_id("abc\n"))
+        self.assertEqual(LS._word("deepseek\n"), "")
+
+    def test_stop_reasons_and_headerless_file_handling(self):
+        self.write([
+            entries()[0],
+            {"type": "message", "id": "len", "message": {"role": "assistant", "stopReason": "length", "content": "cut reply"}},
+            {"type": "message", "id": "ab", "message": {"role": "assistant", "stopReason": "aborted", "content": "aborted text"}},
+            {"type": "message", "id": "er", "message": {"role": "assistant", "stopReason": "error", "content": "error text"}},
+        ])
+        headerless = os.path.join(self.sessions, "--w--", "noheader.jsonl")
+        self.write([{"type": "message", "id": "orphan", "message": {"role": "user", "content": "nope"}}], path=headerless)
+        self.assertTrue(self.ship())
+        self.assertEqual(self.loom.events[("S1", "len")]["text"], "cut reply")
+        self.assertEqual(self.loom.events[("S1", "ab")]["text"], "")
+        self.assertEqual(self.loom.events[("S1", "er")]["text"], "")
+        self.assertNotIn("orphan", self.ids())
+        self.assertEqual(self.offset(headerless), os.path.getsize(headerless))
+
 class BadLoom(Base):
     def test_replies_that_are_not_a_receipt_keep_the_cursor_and_do_not_crash(self):
         for reply in (b"not json", b"", b"[]", b"null", b'{"acks": "x"}', b'{"acks": [1, 2]}', b'{"acks": [',

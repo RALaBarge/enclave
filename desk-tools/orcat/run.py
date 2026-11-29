@@ -236,7 +236,7 @@ def check(req):
 def main():
     try:
         req = json.load(sys.stdin)
-    except ValueError:
+    except (ValueError, RecursionError):
         die("orcat: input is not JSON")
     op = check(req)
     base, headers = load_entry()

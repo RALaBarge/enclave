@@ -138,6 +138,21 @@ class Hostile(MemqTest):
         self.desk({"op": "push", "text": "the deepseek key is " + key})
         self.assertNotIn(key, json.dumps(Fake.seen))
 
+    def test_empty_token_fails_closed_and_http_proxy_is_ignored(self):
+        tok_path = os.path.join(self.dir, "memq.token")
+        with open(tok_path, "w") as f:
+            f.write("   \n")
+        out = self.desk({"op": "push", "text": "x"})
+        self.assertIs(out["ok"], False)
+        self.assertIn("empty", out["error"])
+        self.assertEqual(Fake.seen, [])
+
+        with open(tok_path, "w") as f:
+            f.write("tok-memq\n")
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:1", "http_proxy": "http://127.0.0.1:1"}):
+            out = self.desk({"op": "push", "text": "x"})
+        self.assertIs(out["ok"], True)
+
 
 @unittest.skipIf(yaml is None, "PyYAML not installed")
 class OutputSchema(MemqTest):

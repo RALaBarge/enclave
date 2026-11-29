@@ -75,7 +75,7 @@ def _http(url, body=None, headers=None):
             return json.loads(out)
     except urllib.error.HTTPError as e:
         raise Fail("%s said %d %s" % (urllib.parse.urlsplit(url).netloc, e.code, e.read(300).decode(errors="replace")))
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (urllib.error.URLError, OSError, ValueError, RecursionError) as e:
         raise Fail("%s: %s" % (urllib.parse.urlsplit(url).netloc, e))
 
 
@@ -124,7 +124,7 @@ def parse(content, seqs):
         s = s.strip("`").split("\n", 1)[-1]
     try:
         items = json.loads(s[s.find("{"):s.rfind("}") + 1]).get("memories", [])
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         raise Fail("the model did not return the JSON asked for")
     out = []
     for it in items if isinstance(items, list) else []:

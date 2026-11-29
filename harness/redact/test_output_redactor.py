@@ -65,6 +65,25 @@ class Redact(unittest.TestCase):
     def test_disabled_by_default(self):
         self.assertEqual(OutputRedactor({}).redact(OR_KEY).text, OR_KEY)
 
+    def test_unicode_confusable_key_is_still_redacted_next_to_an_ellipsis(self):
+        confused = "\u0455" + OR_KEY[1:]  # Cyrillic 'ѕ' replacing 's'
+        out = self.r.redact("\u2026 token is " + confused)
+        self.assertNotIn(confused, out.text)
+        self.assertTrue(out.redacted)
+
+    def test_url_encoded_secret_and_streaming_finalize_lifecycle(self):
+        enc = "".join("%%%02x" % b for b in OR_KEY.encode())
+        out = self.r.redact("leaked: " + enc)
+        self.assertNotIn(enc, out.text)
+        self.assertTrue(any(f.label == "urlenc:openrouter_api_key" for f in out.findings))
+
+        s = StreamingRedactor(self.r, tail_bytes=32)
+        s.feed("hello")
+        self.assertEqual(s.finalize(), "hello")
+        self.assertEqual(s.finalize(), "")
+        with self.assertRaises(RuntimeError):
+            s.feed("after")
+
 
 if __name__ == "__main__":
     unittest.main()

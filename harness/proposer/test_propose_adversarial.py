@@ -225,6 +225,25 @@ class Forgotten(Base):
 
 # ── 4. bounds ──────────────────────────────────────────────────────
 
+    def test_active_memories_are_not_reproposed_and_unparseable_last_ts_skips_session(self):
+        self.w.events.append(row(10, "user", "hi", session="BADTS", ts="not-a-date"))
+        self.w.model = {"memories": [
+            {"text": "The core is named ai.", "events": [2]},
+            {"text": "The core was renamed to enclave.", "events": [2]},
+        ]}
+        orig = P._http
+
+        def with_active(url, *a, **k):
+            if "/memories?" in url:
+                return {"memories": [{"text": "The core is named ai."}]}
+            return orig(url, *a, **k)
+
+        with mock.patch.object(P, "_http", with_active):
+            self.assertEqual(self.run_once(), 1)
+        self.assertEqual(self.texts(), ["The core was renamed to enclave."])
+        with open(self.state) as f:
+            self.assertEqual(json.load(f)["cursor"], {"S": 4})
+
 class Bounds(Base):
     def test_a_model_that_trickles_its_reply_is_cut_off(self):
         self.w.trickle = 0.05                            # each byte well inside the socket timeout
@@ -271,6 +290,29 @@ class Bounds(Base):
 
 
 # ── 5. adversarial windows ─────────────────────────────────────────
+
+    def test_window_of_paginates_across_multiple_pages(self):
+        self.w.events = [
+            row(1, "user", "first"),
+            row(2, "toolResult", "ignored", trust="untrusted"),
+            row(3, "assistant", "second"),
+            row(4, "user", "third"),
+            row(5, "assistant", "fourth"),
+        ]
+        orig = P._http
+        calls = []
+
+        def paged(url, *a, **k):
+            out = orig(url, *a, **k)
+            if "/events?" in url:
+                calls.append(url)
+                out["events"] = out["events"][:2]
+            return out
+
+        with mock.patch.object(P, "_http", paged):
+            rows = P.window_of("S", 0)
+        self.assertGreaterEqual(len(calls), 3)
+        self.assertEqual([r["seq"] for r in rows], [1, 3, 4, 5])
 
 class Hostile(Base):
     def test_only_trusted_user_and_assistant_text_reaches_the_prompt(self):
@@ -352,6 +394,11 @@ class Replies(Base):
                 self.assertFalse(os.path.exists(self.state) and json.load(open(self.state))["cursor"].get("S"))
         self.w.model_raw = None
         self.assertEqual(self.run_once(), 1)
+
+    def test_deeply_nested_model_content_fails_cleanly_and_keeps_the_cursor(self):
+        self.w.model = '{"memories":' + "[" * 10000 + "]" * 10000 + "}"
+        self.assertEqual(self.run_once(), 0)
+        self.assertFalse(os.path.exists(self.state) and json.load(open(self.state))["cursor"].get("S"))
 
 
 if __name__ == "__main__":

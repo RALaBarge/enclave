@@ -227,26 +227,37 @@ class OutputRedactor:
         form, the same character offsets identify the span in the original,
         so we redact in place.
         """
-        folded = unicodedata.normalize("NFKC", text.translate(_CONFUSABLE_FOLD))
-        if folded == text or len(folded) != len(text):
-            # Nothing folded, OR length changed (rare — multi-cp NFKC).
-            # Fall back to a length-mismatch-safe path: any pattern hit in
-            # `folded` triggers a generic redaction of the longest plausible
-            # span. We don't bother — the high-entropy sweep will catch it.
+        # Fold one character at a time and remember where each folded character came from. NFKC can change the length of a
+        # character (an ellipsis becomes three dots); folding the whole string and giving up on a length change meant one such
+        # character anywhere, and a truncation marker has one, switched this pass off for the whole text.
+        pieces, origin = [], []
+        for i, ch in enumerate(text):
+            f = unicodedata.normalize("NFKC", ch.translate(_CONFUSABLE_FOLD))
+            pieces.append(f)
+            origin.extend([i] * len(f))
+        folded = "".join(pieces)
+        if folded == text:
             return text
+        hits: list[tuple[int, int, str]] = []
+        counts: dict[str, int] = {}
+        samples: dict[str, str] = {}
         for label, pat in _SECRET_PATTERNS:
-            count = 0
-            sample = ""
-            spans: list[tuple[int, int]] = []
             for m in pat.finditer(folded):
-                spans.append((m.start(), m.end()))
-                if not sample:
-                    sample = m.group(0)[:8] + "…"
-            for start, end in reversed(spans):  # right-to-left preserves offsets
-                text = text[:start] + f"[{label.upper()}_REDACTED]" + text[end:]
-                count += 1
-            if count:
-                findings.append(RedactionFinding(label=f"unicode:{label}", count=count, sample=sample))
+                if m.end() == m.start():
+                    continue
+                hits.append((origin[m.start()], origin[m.end() - 1] + 1, label))
+                counts[label] = counts.get(label, 0) + 1
+                samples.setdefault(label, m.group(0)[:8] + "…")
+        merged: list[list] = []
+        for start, end, label in sorted(hits):          # one replacement per stretch, however many patterns hit it
+            if merged and start < merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end, label])
+        for start, end, label in reversed(merged):      # right-to-left preserves offsets
+            text = text[:start] + f"[{label.upper()}_REDACTED]" + text[end:]
+        for label, count in counts.items():
+            findings.append(RedactionFinding(label=f"unicode:{label}", count=count, sample=samples[label]))
         return text
 
     def _redact_decode_evasion(self, text: str, findings: list[RedactionFinding]) -> str:

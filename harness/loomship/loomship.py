@@ -76,13 +76,13 @@ def _texts(content):
 def _word(value) -> str:
     """Loom refuses the whole batch over one bad word, so anything outside its alphabet becomes empty."""
     s = str(value or "")
-    return s if WORD_RE.match(s) else ""
+    return s if WORD_RE.fullmatch(s) else ""
 
 
 def safe_id(value) -> str:
     """Loom's id alphabet; anything else becomes a stable hash so one odd id cannot block the file."""
     s = str(value)
-    if ID_RE.match(s):
+    if ID_RE.fullmatch(s):
         return s
     return "h-" + hashlib.sha256(s.encode()).hexdigest()[:32]
 
@@ -157,7 +157,7 @@ class Shipper:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 reply = json.loads(r.read(16 * 1024 * 1024))
-        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
+        except (urllib.error.URLError, OSError, ValueError, RecursionError, http.client.HTTPException) as e:
             detail = e.read(500).decode(errors="replace") if isinstance(e, urllib.error.HTTPError) else ""
             self._fail("Loom refused or unreachable: %s %s" % (e, detail))
             return False
@@ -206,7 +206,7 @@ class Shipper:
             start, pos = pos, pos + len(line) + 1
             try:
                 entry = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 entry = None
             if not isinstance(entry, dict) or not entry.get("id"):
                 # Not an entry Pi would write; keep it as an untrusted record rather than lose or trust it.

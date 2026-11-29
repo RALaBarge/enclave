@@ -93,6 +93,20 @@ class Pipes(Base):
         self.assertEqual(self.main({"tool": "t", "timeout_s": 1})[0], 9)
         self.assertLess(time.time() - t, 8)
 
+    def test_stdout_flood_is_exit_4_timeout_is_clamped_and_bwrap_error_is_7(self):
+        self.tool(f"import sys, time\nsys.stdout.write('x' * {sbx_run.MAX_OUT + 10000})\nsys.stdout.flush()\ntime.sleep(30)\n")
+        t0 = time.time()
+        self.assertEqual(self.main({"tool": "t", "timeout_s": 10}), (4, ""))
+        self.assertLess(time.time() - t0, 3)
+
+        self.tool("import time\ntime.sleep(10)\n", listed="t 1")
+        t0 = time.time()
+        self.assertEqual(self.main({"tool": "t", "timeout_s": 60}), (9, ""))
+        self.assertLess(time.time() - t0, 3)
+
+        self.tool("import sys\nsys.stderr.write('bwrap: execvp failed\\n')\nsys.exit(1)\n")
+        self.assertEqual(self.main({"tool": "t"}), (7, ""))
+
 
 class Envelope(Base):
     def test_output_that_is_not_json_or_absurdly_nested_is_exit_6_not_a_crash(self):

@@ -308,6 +308,40 @@ class FanoutTest(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertNotIn("Traceback", p.stderr)
 
+    def test_zero_timeout_or_max_tokens_is_refused_before_any_call(self):
+        for label, req in [
+            ("zero timeout", {"prompt": "q", "timeout_s": 0, "stubs": [{"name": "a", "model": "m/a"}],
+                              "synthesizer": {"backend": "none"}}),
+            ("zero max_tokens", {"prompt": "q", "max_tokens": 0, "stubs": [{"name": "a", "model": "m/a"}],
+                                 "synthesizer": {"backend": "none"}}),
+        ]:
+            with self.subTest(label):
+                p = self.run_tool(req)
+                self.assertEqual(p.returncode, 1, p.stdout)
+                self.assertEqual(Fake.seen, [])
+
+    def test_cli_synthesizer_timeout_and_nonzero_exit_preserve_stub_answers(self):
+        for label, body, want in [
+            ("timeout", "import time\ntime.sleep(5)\n", "timed out"),
+            ("nonzero", "import sys\nsys.stderr.write('cli boom\\n')\nsys.exit(2)\n", "claude CLI exit 2"),
+        ]:
+            with self.subTest(label):
+                fake = os.path.join(self.tmp.name, "claude-" + label)
+                with open(fake, "w") as fh:
+                    fh.write("#!%s\n%s" % (sys.executable, body))
+                os.chmod(fake, 0o755)
+                keys = os.path.join(self.tmp.name, "keys-" + label + ".json")
+                with open(keys, "w") as fh:
+                    json.dump({"openrouter": {"base_url": f"http://127.0.0.1:{self.srv.server_port}/v1", "headers": {}},
+                               "claude_cli": {"path": fake}}, fh)
+                p = self.run_tool({"prompt": "q", "timeout_s": 1, "stubs": [{"name": "g", "model": "m/good"}],
+                                   "synthesizer": {"backend": "cli"}}, keys=keys)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                out = json.loads(p.stdout)
+                self.assertEqual(out["ok_count"], 1)
+                self.assertEqual(out["answers"][0]["text"], "GOOD answer")
+                self.assertIn(want, out["synthesizer"]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
