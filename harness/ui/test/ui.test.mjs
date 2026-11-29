@@ -70,10 +70,10 @@ test("dirs: derives directories from sessions, starts one, hands the session to 
 test("chat: history, then the stream after the session's last event; text, thinking and tool cards per turn", async () => {
   const c = await load("chat.js");
   const out = c.update({ type: "open", session: "ab12" });
-  assert.deepEqual(out.calls[0], { id: "seq", method: "GET", path: "/sessions" });
-  const seq = c.update({ type: "result", id: "seq", status: 200, body: [{ id: "ab12", last_seq: 41 }] });
+  assert.deepEqual(out.calls[0], { id: "seq@1", method: "GET", path: "/sessions" });
+  const seq = c.update({ type: "result", id: "seq@1", status: 200, body: [{ id: "ab12", last_seq: 41 }] });
   assert.deepEqual(seq.calls[0].body, { type: "get_messages" });
-  const hist = c.update({ type: "result", id: "history", status: 200, body: { success: true, data: { messages: [
+  const hist = c.update({ type: "result", id: "history@1", status: 200, body: { success: true, data: { messages: [
     { role: "user", content: [{ type: "text", text: "hi" }] },
     { role: "assistant", content: [{ type: "thinking", thinking: "ponder" }, { type: "text", text: "calling" },
       { type: "toolCall", id: "c1", name: "greet-sbx", arguments: { name: "Ryan" } }] },
@@ -108,7 +108,7 @@ test("chat: history, then the stream after the session's last event; text, think
   assert.equal(c.update({ type: "ui", name: "abort", values: {} }).calls[0].body.type, "abort");
   const reopen = c.update({ type: "open", session: "cd34" });
   assert.deepEqual(reopen.streams[0], { id: "events", close: true });
-  assert.match(JSON.stringify(c.update({ type: "result", id: "seq", status: 200, body: [] }).view), /not found/);
+  assert.match(JSON.stringify(c.update({ type: "result", id: "seq@2", status: 200, body: [] }).view), /not found/);
 });
 
 test("tree: lists get_tree as branches, shows a picked node in full, forks there and hands the chat over", async () => {
@@ -174,13 +174,13 @@ test("chat bar: model list, set model and level, token and cost line, compact, a
   const c = await load("chat.js");
   const text = (v) => JSON.stringify(v);
   c.update({ type: "open", session: "s1" });
-  let out = c.update({ type: "result", id: "seq", status: 200, body: [{ id: "s1", last_seq: 4 }] });
+  let out = c.update({ type: "result", id: "seq@1", status: 200, body: [{ id: "s1", last_seq: 4 }] });
   assert.deepEqual(out.calls.map((x) => x.body.type), ["get_messages", "get_state", "get_session_stats", "get_available_models"]);
   const models = [{ provider: "openrouter", id: "a/one", name: "One", cost: { input: 3, output: 15 }, contextWindow: 200000 },
     { provider: "openrouter", id: "b/two", name: "Two", cost: { input: 0, output: 0 }, contextWindow: 8000 }];
-  c.update({ type: "result", id: "models", status: 200, body: { success: true, data: { models } } });
-  c.update({ type: "result", id: "state", status: 200, body: { success: true, data: { model: models[0], thinkingLevel: "low", isCompacting: false } } });
-  out = c.update({ type: "result", id: "stats", status: 200, body: { success: true, data: {
+  c.update({ type: "result", id: "models@1", status: 200, body: { success: true, data: { models } } });
+  c.update({ type: "result", id: "state@1", status: 200, body: { success: true, data: { model: models[0], thinkingLevel: "low", isCompacting: false } } });
+  out = c.update({ type: "result", id: "stats@1", status: 200, body: { success: true, data: {
     tokens: { input: 50000, output: 10000, cacheRead: 40000, cacheWrite: 5000 }, cost: 0.45, contextUsage: { tokens: 60000, contextWindow: 200000, percent: 30 } } } });
   assert.deepEqual(validate(out.view), []);
   const shown = text(out.view);
@@ -205,7 +205,7 @@ test("chat bar: model list, set model and level, token and cost line, compact, a
   assert.equal(out.calls[0].body.type, "compact");
   assert.match(out.calls[0].path, /timeout=300/);
   assert.match(text(out.view), /Compacting/);
-  out = c.update({ type: "result", id: "compact", status: 200, body: { success: true, data: { tokensBefore: 150000, estimatedTokensAfter: 32000 } } });
+  out = c.update({ type: "result", id: "compact@1", status: 200, body: { success: true, data: { tokensBefore: 150000, estimatedTokensAfter: 32000 } } });
   assert.deepEqual(out.calls.map((x) => x.body.type), ["get_state", "get_session_stats"]);
   assert.match(text(out.view), /compacted: 150\.0k → ~32\.0k tokens/);
 
@@ -228,7 +228,7 @@ test("chat bar: model list, set model and level, token and cost line, compact, a
 test("chat bar: opening another session forgets the last one's model and numbers", async () => {
   const c = await load("chat.js");
   c.update({ type: "open", session: "s1" });
-  c.update({ type: "result", id: "stats", status: 200, body: { success: true, data: { tokens: { input: 1 }, cost: 9 } } });
+  c.update({ type: "result", id: "stats@1", status: 200, body: { success: true, data: { tokens: { input: 1 }, cost: 9 } } });
   const out = c.update({ type: "open", session: "s2" });
   assert.doesNotMatch(JSON.stringify(out.view), /\$9/);
 });

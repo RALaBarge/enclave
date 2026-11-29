@@ -89,4 +89,4 @@ execution:
   timeout_ms: 900000   # pop embeds each accepted entry: about a minute each on the core's CPU
 
 integrity:
-  run_sha256: "50dfb4542b063ee5e29c0ef6aa4d4006b0b8020d34f23c14b96459485b99075a"
+  run_sha256: "dccea8330c529d2c784018414a00d6bb6271e4a756a53b839d76de2b81c443bd"

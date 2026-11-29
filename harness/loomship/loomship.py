@@ -114,6 +114,9 @@ def to_event(entry: dict, session: str) -> dict:
     }
 
 
+_LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 class Shipper:
     def __init__(self, sessions, state_path, loom, token_file, timeout=30):
         self.sessions = sessions
@@ -155,7 +158,7 @@ class Shipper:
         req = urllib.request.Request(self.loom + "/events", data=body, method="POST", headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + token})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with _LOOPBACK.open(req, timeout=self.timeout) as r:        # the ingest token never goes to a proxy
                 reply = json.loads(r.read(16 * 1024 * 1024))
         except (urllib.error.URLError, OSError, ValueError, RecursionError, http.client.HTTPException) as e:
             detail = e.read(500).decode(errors="replace") if isinstance(e, urllib.error.HTTPError) else ""

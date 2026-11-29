@@ -133,7 +133,27 @@ class RedactionResult:
 
 
 _BASE64_CANDIDATE = re.compile(r"[A-Za-z0-9+/]{24,}={0,2}")
-_URL_ENCODED_CANDIDATE = re.compile(r"(?:%[0-9A-Fa-f]{2}){3,}")
+# A whole token that holds at least one %xx. Encoding only the hyphens of a key (sk%2Dor%2Dv1%2D...) has no run of three
+# escapes, so a run-based pattern let it through; the decoded token is re-scanned instead. Found by walking out from each
+# escape, not by one regex: "[^ ]*(%xx...)+" retries from every start in a long token with no escape and goes quadratic.
+_PCT = re.compile(r"%[0-9A-Fa-f]{2}")
+_URL_STOP = frozenset(" \t\r\n\f\v\"'<>")
+_URL_REACH = 4096                       # how far a token is followed each way; a longer one is cut there
+
+
+def _url_encoded_candidates(text: str):
+    end = 0
+    for m in _PCT.finditer(text):
+        if m.start() < end:
+            continue
+        lo = m.start()
+        while lo > 0 and m.start() - lo < _URL_REACH and text[lo - 1] not in _URL_STOP and lo > end:
+            lo -= 1
+        hi = m.end()
+        while hi < len(text) and hi - m.end() < _URL_REACH and text[hi] not in _URL_STOP:
+            hi += 1
+        end = hi
+        yield text[lo:hi]
 
 # Single-codepoint confusable fold — Cyrillic + Greek lookalikes that map to
 # ASCII letters. NFKC does not collapse cross-script confusables so we apply
@@ -292,8 +312,7 @@ class OutputRedactor:
         # URL-encoded pass
         url_count = 0
         url_label = ""
-        for m in list(_URL_ENCODED_CANDIDATE.finditer(text)):
-            blob = m.group(0)
+        for blob in list(_url_encoded_candidates(text)):
             try:
                 decoded = urllib.parse.unquote(blob)
             except Exception:  # noqa: BLE001

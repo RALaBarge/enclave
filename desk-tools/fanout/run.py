@@ -17,6 +17,7 @@ a provider with a different body needs its own entry behind a compatible endpoin
 Stdlib only. Runs on the trusted core as a DeskBox tool with network:true.
 """
 import json
+import math
 import os
 import random
 import re
@@ -225,8 +226,8 @@ def main():
     prompt = req.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         die("prompt is required")
-    stubs = req.get("stubs") or DEFAULT_STUBS
-    if not isinstance(stubs, list) or not all(
+    stubs = DEFAULT_STUBS if req.get("stubs") is None else req["stubs"]      # [] is a request for nothing, not for the defaults
+    if not isinstance(stubs, list) or not stubs or not all(
             isinstance(s, dict) and isinstance(s.get("name"), str) and isinstance(s.get("model"), str)
             and isinstance(s.get("key", DEFAULT_KEY), str) for s in stubs):
         die("stubs must be a list of {name, model, key?} with string values")
@@ -245,13 +246,15 @@ def main():
             die(f"synthesizer.{k} must be a string")
     if req.get("system") is not None and not isinstance(req["system"], str):
         die("system must be a string")
+    if any(isinstance(req.get(k), bool) for k in ("timeout_s", "max_tokens", "temperature")):
+        die("timeout_s, max_tokens and temperature must be numbers, not true or false")
     try:
         timeout = DEFAULT_TIMEOUT_S if req.get("timeout_s") is None else int(req["timeout_s"])
         max_tokens = None if req.get("max_tokens") is None else int(req["max_tokens"])
         temperature = float(req["temperature"]) if req.get("temperature") is not None else None
     except (TypeError, ValueError, OverflowError):
         die("timeout_s, max_tokens and temperature must be numbers")
-    if timeout < 1 or (max_tokens is not None and max_tokens < 1) or (temperature is not None and temperature != temperature):
+    if timeout < 1 or (max_tokens is not None and max_tokens < 1) or (temperature is not None and not math.isfinite(temperature)):
         die("timeout_s and max_tokens must be positive; temperature a number")
 
     params = {}

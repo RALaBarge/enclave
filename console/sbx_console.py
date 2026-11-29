@@ -27,6 +27,7 @@ once that load succeeded: console/nftables-sbx-forward.conf.)
 import errno
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import os
@@ -351,17 +352,15 @@ def _write_in_place(path, data, mode):
             os.fchmod(fd, mode)          # only the owner may; provisioning already set the mode
         except PermissionError:
             pass
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(data)
-            f.truncate()                 # a shorter write must not leave the old tail
-            f.flush()
-            os.fsync(f.fileno())
+        f = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
     except BaseException:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        os.close(fd)                     # fdopen never took it; once it has, `with f` is the only closer
         raise
+    with f:
+        f.write(data)
+        f.truncate()                     # a shorter write must not leave the old tail
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def _atomic_write(path, data, mode=0o644):
@@ -418,7 +417,7 @@ def _session_within_build(policy):
         raise Bad("every build block must also be a session block: " + ", ".join("%s %s/%s" % k for k in sorted(missing)))
 
 
-def fw_apply(policy, instant=False):
+def fw_apply(policy, instant=False, keep_deadline=False):
     """Validate, check, make live. Two-phase by default (revert timer); instant=True applies and saves at once, allowed only
     when the change cannot affect access to this host (no change to management sources or the sandbox interface)."""
     with _fw_lock:
@@ -442,6 +441,7 @@ def fw_apply(policy, instant=False):
                 raise Bad(f"nft failed to apply: {msg}")
             _save(text, policy)
             return {"applied": True, "pending": False, "warnings": warns}
+        orig = _pending["deadline"] if _pending["timer"] else None
         if _pending["timer"]:                       # re-apply keeps the original rollback point
             _pending["timer"].cancel()
         else:
@@ -451,12 +451,15 @@ def fw_apply(policy, instant=False):
         if rc:
             raise Bad(f"nft failed to apply: {msg}")
         _pending["text"], _pending["policy"], _pending["failed"] = text, policy, False
-        _pending["deadline"] = time.time() + REVERT_S
-        t = threading.Timer(REVERT_S, lambda: _revert(t))   # names its own generation: a stale timer reverts nothing
+        # An operator's re-apply gets a fresh window. A caller narrowing the pending change (lockdown) must not: the
+        # gate calls it on every session start, which would otherwise keep an unconfirmed change alive for ever.
+        left = max(0.0, orig - time.time()) if (keep_deadline and orig) else REVERT_S
+        _pending["deadline"] = time.time() + left
+        t = threading.Timer(left, lambda: _revert(t))   # names its own generation: a stale timer reverts nothing
         t.daemon = True
         _pending["timer"] = t
         t.start()
-    return {"pending": True, "revert_in_s": REVERT_S, "warnings": warns}
+    return {"pending": True, "revert_in_s": int(left), "warnings": warns}
 
 
 BUILD_MIN_S, BUILD_MAX_S = 60, 24 * 3600
@@ -510,7 +513,7 @@ def fw_lockdown():
             raise Bad(f"nft rejected the confirmed session rules: {msg}")
         with _fw_lock:
             _save(text, conf)                       # the rollback point, and what a cancel or timeout lands on
-        fw_apply({**pend, "active": "session", "active_until": 0})
+        fw_apply({**pend, "active": "session", "active_until": 0}, keep_deadline=True)
         with _fw_lock:
             _pending["prev"] = None                 # revert falls through to the saved (session) ruleset
     else:
@@ -756,16 +759,58 @@ def tool_source(name):
     return out
 
 
+def desk_tools():
+    """What the desk itself says it loaded: GET /tools on its loopback port, the same server the Activity tab asks.
+    -> {"reachable", "error", "tools": [{name, summary, network, mode, timeout_s}]}. Nothing is read from the tools
+    directory (it holds the tools' keys); the desk lists only what it loaded and verified, so a tool that failed its pin
+    is absent, not shown red."""
+    try:
+        with _no_proxy.open(DESK_URL + "/tools", timeout=3) as r:
+            doc = json.loads(r.read(2 * 1024 * 1024))
+        if not isinstance(doc, list):
+            raise ValueError("not a list")
+    except (OSError, ValueError, RecursionError, http.client.HTTPException) as e:
+        return {"reachable": False, "error": f"desk not reachable at {DESK_URL}: {e}"[:300], "tools": []}
+    out = []
+    for t in doc:
+        if not isinstance(t, dict) or not isinstance(t.get("name"), str) or not NAME_RE_ANY.fullmatch(t["name"]):
+            continue
+        se = t.get("allowed_side_effects") if isinstance(t.get("allowed_side_effects"), dict) else {}
+        ms = t.get("timeout_ms")
+        out.append({"name": t["name"], "summary": " ".join(str(t.get("summary") or "").split())[:240],
+                    "network": se.get("network") is True, "mode": str(t.get("execution_mode") or "")[:16],
+                    "timeout_s": ms // 1000 if isinstance(ms, int) and not isinstance(ms, bool) else None})
+    return {"reachable": True, "error": "", "tools": out}
+
+
+NAME_RE_ANY = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
+
+
 def tools_list():
-    return {"tools": [tool_status(t) for t in parse_tools()], "mode": get_mode()}
+    desk = desk_tools()
+    loaded = {t["name"][:-4] for t in desk["tools"] if t["name"].endswith("-sbx")}
+    tools = [tool_status(t) for t in parse_tools()]
+    for t in tools:                      # None when the desk cannot be asked
+        t["loaded"] = (t["name"] in loaded) if desk["reachable"] else None
+    return {"tools": tools, "mode": get_mode(),
+            "desk": {"reachable": desk["reachable"], "error": desk["error"]},
+            "core_tools": [t for t in desk["tools"] if not t["name"].endswith("-sbx")]}
+
+
+_toollist_lock = threading.Lock()
 
 
 def _write_toollist(mutator):
-    lines = _read_toollist_lines()
-    lines = mutator(lines)
-    os.makedirs(os.path.dirname(TOOLLIST), exist_ok=True)
-    _atomic_write(TOOLLIST, "\n".join(lines) + "\n", 0o664)   # group sbxconsole writes it; others read
-    toollist.load(TOOLLIST)         # raises if we produced something malformed
+    with _toollist_lock:            # read-modify-write: two toggles must not lose each other's change
+        lines = mutator(_read_toollist_lines())
+        text = "\n".join(lines) + "\n"
+        with tempfile.TemporaryDirectory() as d:     # prove it parses BEFORE it replaces the live file
+            probe = os.path.join(d, "tools.list")
+            with open(probe, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            toollist.load(probe)
+        os.makedirs(os.path.dirname(TOOLLIST), exist_ok=True)
+        _atomic_write(TOOLLIST, text, 0o664)           # group sbxconsole writes it; others read
 
 
 def tool_toggle(name, enabled):
@@ -924,7 +969,7 @@ def memory_events(seqs):
 
 
 def memory_decide(pid, action, text=None):
-    if not isinstance(pid, str) or not PROPOSAL_RE.match(pid):
+    if not isinstance(pid, str) or not PROPOSAL_RE.fullmatch(pid):
         raise Bad("bad proposal id")
     if action not in ("accept", "reject"):
         raise Bad("action must be accept or reject")
@@ -937,7 +982,7 @@ def memory_decide(pid, action, text=None):
 
 
 def memory_retract(mid, reason=""):
-    if not isinstance(mid, str) or not MEMORY_ID_RE.match(mid):
+    if not isinstance(mid, str) or not MEMORY_ID_RE.fullmatch(mid):
         raise Bad("bad memory id")
     reason = reason if isinstance(reason, str) else ""
     return _loom("POST", f"/memories/{mid}/retract", {"reason": reason[:500] or "retracted in the console"},

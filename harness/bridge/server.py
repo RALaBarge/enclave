@@ -106,6 +106,7 @@ PROTECTED_ROOTS = (
     "/run/sbx", "/run/pi-bridge-secrets", "/run/sbx-gate", "/etc/sbxfw", "/etc/sbx", "/etc/ssh",
     "/etc/shadow", "/etc/sudoers", "/root", "/var/lib/pi-bridge",
     "/var/lib/deskbox", "/var/lib/loom", "/opt/sbx", "/proc", "/sys", "/dev", "/boot",
+    "/etc/loom", "/opt/deskbox", "/var/lib/tailscale", "/run/loom-propose", "/etc/sudoers.d",   # tokens, tool keys, WireGuard keys
 )
 
 
@@ -230,7 +231,7 @@ def gate_lockdown(socket_path, timeout=10.0):
         conn.close()
     try:
         doc = json.loads(raw or b"{}")
-    except ValueError:
+    except (ValueError, RecursionError):
         raise FirewallError("session gate answered with something that is not JSON")
     if r.status != 200:
         raise FirewallError("session gate answered %d%s" % (r.status, ": " + doc["error"] if doc.get("error") else ""))
@@ -371,7 +372,10 @@ def make_handler(app: App):
                 raise ValueError("body too large")
             raw = self.rfile.read(n) if n else b""
             self._body_read = True
-            doc = json.loads(raw or b"{}") if n else {}
+            try:
+                doc = json.loads(raw or b"{}") if n else {}
+            except RecursionError:
+                raise ValueError("body nested too deep")
             if not isinstance(doc, dict):
                 raise ValueError("body must be a JSON object")
             return doc

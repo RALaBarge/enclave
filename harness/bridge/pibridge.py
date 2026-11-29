@@ -28,6 +28,7 @@ except ImportError:            # Windows has no FIFOs, so its sessions cannot be
 
 EVENT_RING = 5000          # events kept per session for reconnect/replay
 STDERR_RING = 200
+ERR_SUFFIX = ".err"           # Pi's stderr for a FIFO session: a file beside the in-FIFO, not a pipe to the bridge
 MAX_LINE = 64 * 1024 * 1024  # long-session get_messages replies are big (piface hit hangs below this)
 CALL_PREFIX = "br-"  # ids the bridge mints for its own request/response matching
 READ_CHUNK = 64 * 1024
@@ -294,17 +295,20 @@ class Session:
         except BaseException:
             self._unlink_paths(in_path, out_path)
             raise
-        in_rdwr = in_write = out_rdwr = out_read = None
+        in_rdwr = in_write = out_rdwr = out_read = err_fd = None
         try:
             in_rdwr = os.open(in_path, os.O_RDWR)
             in_write = os.open(in_path, os.O_WRONLY)
             out_rdwr = os.open(out_path, os.O_RDWR)
             out_read = os.open(out_path, os.O_RDONLY)
+            # Pi's stderr goes to a file, not a pipe to this process: Pi outlives the bridge, and a write to a pipe whose
+            # reader has gone kills it (EPIPE) the first time it logs after a bridge restart.
+            err_fd = os.open(in_path + ERR_SUFFIX, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
             self.proc = subprocess.Popen(
-                pi_cmd, cwd=self.cwd, stdin=in_rdwr, stdout=out_rdwr, stderr=subprocess.PIPE, bufsize=0, env=pi_env(),
+                pi_cmd, cwd=self.cwd, stdin=in_rdwr, stdout=out_rdwr, stderr=err_fd, bufsize=0, env=pi_env(),
             )
         except BaseException:
-            for fd in (in_rdwr, in_write, out_rdwr, out_read):
+            for fd in (in_rdwr, in_write, out_rdwr, out_read, err_fd):
                 if fd is not None:
                     try:
                         os.close(fd)
@@ -314,6 +318,7 @@ class Session:
             raise
         os.close(in_rdwr)
         os.close(out_rdwr)
+        os.close(err_fd)
         self.channel = {"in": in_path, "out": out_path}
         self.pid = self.proc.pid
         self._in_fd = in_write
@@ -339,6 +344,9 @@ class Session:
         self._reader.start()
         if self.proc is not None and self.proc.stderr is not None:
             self._err_reader = threading.Thread(target=self._read_stderr, daemon=True)
+            self._err_reader.start()
+        elif self.channel:                      # a FIFO session: stderr is a file beside the channel
+            self._err_reader = threading.Thread(target=self._tail_stderr, args=(self.channel["in"] + ERR_SUFFIX,), daemon=True)
             self._err_reader.start()
 
     def _probe(self, timeout: float = REATTACH_TIMEOUT) -> dict:
@@ -434,6 +442,32 @@ class Session:
     def _read_stderr(self) -> None:
         for raw in iter(self.proc.stderr.readline, b""):
             self.stderr.append(raw.decode("utf-8", "replace").rstrip())
+
+    def _tail_stderr(self, path: str) -> None:
+        """Follow Pi's stderr file into the ring. A reattached session starts at the end: older lines belong to the old bridge."""
+        try:
+            f = open(path, "rb")
+        except OSError:
+            return
+        with f:
+            if self.reattached:
+                f.seek(0, os.SEEK_END)
+            buf = b""
+            while True:
+                gone = self.exited is not None or self.removed
+                chunk = f.read(65536)
+                if chunk:
+                    buf += chunk
+                    *lines, buf = buf.split(b"\n")
+                    for raw in lines:
+                        self.stderr.append(raw.decode("utf-8", "replace").rstrip())
+                    buf = buf[-65536:]                 # a line with no newline for this long is not worth holding
+                    continue
+                if gone:
+                    if buf:
+                        self.stderr.append(buf.decode("utf-8", "replace").rstrip())
+                    return
+                time.sleep(0.2)
 
     def publish(self, msg: dict) -> int:
         with self.cond:
@@ -589,10 +623,11 @@ class Session:
     def _unlink_paths(*paths) -> None:
         for p in paths:
             if p:
-                try:
-                    os.unlink(p)
-                except OSError:
-                    pass
+                for q in (p, p + ERR_SUFFIX):           # the in-FIFO's stderr file goes with it
+                    try:
+                        os.unlink(q)
+                    except OSError:
+                        pass
 
     def info(self) -> dict:
         alive = self.exited is None

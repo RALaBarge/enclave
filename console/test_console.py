@@ -504,6 +504,46 @@ class Tools(unittest.TestCase):
         with unittest.mock.patch.object(c, "DESK_URL", "http://127.0.0.1:9"):
             self.assertIn("not reachable", c.activity()["error"])
 
+    def serve_tools(self, reply, status=200, raw=None):
+        body = raw if raw is not None else json.dumps(reply).encode()
+        srv = http.server.HTTPServer(("127.0.0.1", 0), type("H", (http.server.BaseHTTPRequestHandler,), {
+            "do_GET": lambda self: (self.send_response(status), self.end_headers(), self.wfile.write(body)),
+            "log_message": lambda *a: None}))
+        threading.Thread(target=srv.handle_request, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        return unittest.mock.patch.object(c, "DESK_URL", "http://127.0.0.1:%d" % srv.server_address[1])
+
+    def test_core_tools_come_from_the_desk_and_sandbox_tools_say_if_the_desk_loaded_them(self):
+        loaded = [{"name": "greet-sbx", "summary": "Say hello. More text.", "allowed_side_effects": {"network": False},
+                   "execution_mode": "queued", "timeout_ms": 130000},
+                  {"name": "orcat", "summary": "Look up\nmodels.  Second sentence.", "allowed_side_effects": {"network": True},
+                   "execution_mode": "direct", "timeout_ms": 40000},
+                  {"name": "../etc", "summary": "bad name"}, {"summary": "no name"}, "junk", None]
+        with self.serve_tools(loaded):
+            r = c.tools_list()
+        self.assertEqual([t["name"] for t in r["core_tools"]], ["orcat"])
+        self.assertEqual((r["core_tools"][0]["network"], r["core_tools"][0]["mode"], r["core_tools"][0]["timeout_s"]),
+                         (True, "direct", 40))
+        self.assertEqual(r["core_tools"][0]["summary"], "Look up models. Second sentence.")
+        self.assertEqual({t["name"]: t["loaded"] for t in r["tools"]}, {"greet": True, "other": False})   # `other` has no stub loaded
+        self.assertTrue(r["desk"]["reachable"])
+
+    def test_a_desk_that_is_down_or_answers_nonsense_is_reported_not_raised(self):
+        for label, kw in (("not a list", dict(reply={"tools": []})), ("not json", dict(reply=None, raw=b"<html>")),
+                          ("500", dict(reply=[], status=500)), ("deep", dict(reply=None, raw=b"[" * 20000 + b"]" * 20000))):
+            with self.subTest(label), self.serve_tools(**kw):
+                r = c.tools_list()
+            self.assertFalse(r["desk"]["reachable"])
+            self.assertEqual((r["core_tools"], [t["loaded"] for t in r["tools"]]), ([], [None, None]))
+        with unittest.mock.patch.object(c, "DESK_URL", "http://127.0.0.1:9"):
+            self.assertIn("not reachable", c.tools_list()["desk"]["error"])
+
+    def test_a_toollist_that_does_not_parse_never_replaces_the_live_file(self):
+        before = open(c.TOOLLIST).read()
+        with self.assertRaises(Exception):
+            c._write_toollist(lambda lines: lines + ["bad name with spaces 999999 net work net"])
+        self.assertEqual(open(c.TOOLLIST).read(), before)
+
 
 class Settings(unittest.TestCase):
     def test_mode_is_what_the_broker_does_and_nothing_sets_it(self):

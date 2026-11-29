@@ -216,7 +216,10 @@ const view = () => !sid ? ["div", { c: "mut" }, "Open a session from the Session
     ["button", { c: "p", on: "send" }, "Send"],
     ["button", { on: "abort", disabled: !busy }, "Stop"]]];
 
-const cmd = (id, body, timeout) => ({ id, method: "POST", path: "/sessions/" + sid + "/command" + (timeout ? "?timeout=" + timeout : ""), body });
+// Every call id carries the generation of the open it was made in ("history@3"). A reply that comes back after the user
+// switched sessions has an old generation and is dropped, so it cannot overwrite the new session's view.
+let gen = 0;
+const cmd = (id, body, timeout) => ({ id: id + "@" + gen, method: "POST", path: "/sessions/" + sid + "/command" + (timeout ? "?timeout=" + timeout : ""), body });
 const refresh = () => [cmd("state", { type: "get_state" }), cmd("stats", { type: "get_session_stats" })];
 
 export function update(m) {
@@ -224,9 +227,13 @@ export function update(m) {
   if (m.type === "open") {
     const prev = sid ? [{ id: "events", close: true }] : [];
     sid = m.session; turns = []; cur = null; busy = false; err = ""; model = null; models = null; level = ""; stats = null; compacting = false; retry = null;
-    return { streams: prev, calls: [{ id: "seq", method: "GET", path: "/sessions" }], view: view() };
+    gen++;
+    return { streams: prev, calls: [{ id: "seq@" + gen, method: "GET", path: "/sessions" }], view: view() };
   }
   if (m.type === "result") {
+    const at = String(m.id).lastIndexOf("@");
+    if (at < 0 || m.id.slice(at + 1) !== String(gen)) return {};     // a reply to an earlier session's call
+    m = { ...m, id: m.id.slice(0, at) };
     if (m.id === "seq") {
       const s = m.status === 200 && Array.isArray(m.body) ? m.body.find((x) => x.id === sid) : null;
       if (!s) { err = "session " + sid + " not found"; return { view: view() }; }

@@ -53,6 +53,9 @@ Reply with one JSON object and nothing else:
 {"memories": [{"text": "...", "events": [seq, ...], "why": "<one short line>"}]}"""
 
 
+_LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 class Fail(Exception):
     pass
 
@@ -62,8 +65,10 @@ def _http(url, body=None, headers=None):
     req = urllib.request.Request(url, data=data, method="POST" if body is not None else "GET",
                                  headers=dict({"Content-Type": "application/json"}, **(headers or {})))
     deadline = time.monotonic() + TIMEOUT
+    # Loom is loopback and gets the bearer token: never through a proxy from the environment. The model's own URL may.
+    opener = _LOOPBACK if url.startswith(LOOM) else urllib.request.build_opener()
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        with opener.open(req, timeout=TIMEOUT) as r:
             out = b""
             while len(out) < 16 * 1024 * 1024:            # a reply trickled a byte at a time must still end
                 chunk = r.read1(65536)
@@ -123,7 +128,10 @@ def parse(content, seqs):
     if s.startswith("```"):
         s = s.strip("`").split("\n", 1)[-1]
     try:
-        items = json.loads(s[s.find("{"):s.rfind("}") + 1]).get("memories", [])
+        start = s.find("{")
+        if start < 0:
+            raise ValueError("no object")
+        items = json.JSONDecoder().raw_decode(s, start)[0].get("memories", [])     # the first object; prose after it is ignored
     except (ValueError, AttributeError, RecursionError):
         raise Fail("the model did not return the JSON asked for")
     out = []
@@ -144,6 +152,8 @@ def window_of(session, after):
         page = _http(LOOM + "/events?" + q)["events"]
         if not page:
             return rows
+        if page[-1]["seq"] <= cur:                      # a page that does not move the cursor would repeat for ever
+            raise Fail("Loom's events did not advance past seq %s" % cur)
         cur = page[-1]["seq"]
         rows.extend(e for e in page if e["trust"] == "trusted" and e.get("text") and not e.get("forgotten_at")
                     and e.get("role") in ("user", "assistant"))
@@ -182,7 +192,8 @@ class Proposer:
     def run_once(self, now=None):
         now = now or time.time()
         existing = [m["text"] for m in _http(LOOM + "/memories?status=active&limit=200")["memories"]]
-        existing += [p["text"] for p in _http(LOOM + "/proposals?status=pending")["proposals"]]
+        for status in ("pending", "accepted"):     # accepted, not yet popped, is still waiting: do not propose it again
+            existing += [p["text"] for p in _http(LOOM + "/proposals?status=" + status)["proposals"]]
         queued = 0
         for s in _http(LOOM + "/events/sessions?limit=1000")["sessions"]:
             sid, last = s["session"], s["last_seq"]

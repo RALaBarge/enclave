@@ -24,6 +24,7 @@ import urllib.request
 
 LOOM = "http://127.0.0.1:9741"
 STATUSES = ("pending", "accepted", "rejected", "applied", "all")
+MAX_LIMIT = 50                  # tcs.yaml's maxItems for search
 
 
 class Fail(Exception):
@@ -77,7 +78,10 @@ def run(op, args, token, by):
         return {"op": "pop", "applied": out["applied"]}
     if op == "search":
         need(args, "query")
-        out = call("POST", "/memories/search", None, {"query": args["query"], "limit": int(args.get("limit") or 5)})
+        limit = 5 if args.get("limit") is None else args["limit"]
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
+            raise Fail("limit must be a whole number from 1 to %d" % MAX_LIMIT)
+        out = call("POST", "/memories/search", None, {"query": args["query"], "limit": limit})
         return {"op": "search", "memories": [{k: m.get(k) for k in ("id", "text", "distance", "updated_at")}
                                              for m in out["results"]]}
     raise Fail("op must be push, list, pop or search")

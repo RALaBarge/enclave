@@ -93,6 +93,9 @@ def sign(key: bytes, instance: str, method: str, path: str, body: bytes) -> str:
     return "v1 %s.%s.%s.%s" % (instance, ts, nonce, _mac(key, method, path, ts, nonce, body))
 
 
+MAX_NONCES = 100_000
+
+
 class NonceCache:
     def __init__(self):
         self.seen: dict[str, float] = {}
@@ -103,7 +106,7 @@ class NonceCache:
         with self.lock:
             for old in [x for x, t in self.seen.items() if now - t > 2 * SKEW]:
                 del self.seen[old]
-            if k in self.seen:
+            if k in self.seen or len(self.seen) >= MAX_NONCES:     # full: refuse, never grow without bound
                 return False
             self.seen[k] = now
             return True

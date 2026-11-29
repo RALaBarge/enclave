@@ -32,7 +32,11 @@ function build(list) {
   const byId = new Map(list.map((e) => [e.id, e]));
   const shown = new Map();
   for (const e of list) if (textOf(msg(e))) shown.set(e.id, { role: msg(e).role || "?", text: textOf(msg(e)) });
-  const up = (p) => { while (p && !shown.has(p)) p = (byId.get(p) || {}).parentId; return p || null; };
+  const up = (p) => {
+    const seen = new Set();                                  // a parentId cycle among hidden entries must end
+    while (p && !shown.has(p)) { if (seen.has(p)) return null; seen.add(p); p = (byId.get(p) || {}).parentId; }
+    return p || null;
+  };
   const kids = new Map();
   for (const e of list) if (shown.has(e.id)) {
     const p = up(e.parentId);
