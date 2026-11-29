@@ -45,8 +45,8 @@ Write it on the core as the desk account, mode 0600, not from git:
 
 - `api` (default): an OpenAI-compatible endpoint from `keys.json`, model `anthropic/claude-fable-5.2` on OpenRouter.
 - `cli`: runs Claude Code headless (`claude -p --model claude-fable-5-2 --tools ""`), so the synthesis bills to the Claude
-  Code subscription, not an API key. The image installs the pinned binary at `/usr/bin/claude` (`CLAUDE_CODE_VERSION` in
-  `image/manifest.env`; `/usr` is bound into every desk job, `/usr/local` is not) and bakes in no login. To authenticate,
+  Code subscription, not an API key. The image no longer installs the binary: put it at `/usr/bin/claude` yourself (`/usr` is bound into
+  every desk job, `/usr/local` is not) or set `"path"` below. No login is baked in. To authenticate,
   run `claude setup-token` on any machine where you are logged in, and put the token in the deployed `keys.json`:
   `"claude_cli": {"env": {"CLAUDE_CODE_OAUTH_TOKEN": "<token>"}}`. A token rather than a login because the job's
   filesystem is read-only apart from a tmpfs `/tmp`, so nothing has to persist or refresh on disk. Use `"path"` in the same
