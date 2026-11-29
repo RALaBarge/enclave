@@ -29,7 +29,7 @@ class UnderBudget(unittest.TestCase):
     def test_render_of_a_small_result_is_just_the_json(self):
         value = {"matches": ["a.py:1:x"], "truncated": False}
         text, info = inline.render(value)
-        self.assertEqual(text, inline._dumps(value))
+        self.assertEqual(text, '{"matches":["a.py:1:x"],"truncated":false}')     # compact, sorted keys, nothing added
         self.assertFalse(info.spilled)
 
 

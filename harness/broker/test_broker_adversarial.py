@@ -301,11 +301,14 @@ class GateAnswers(unittest.TestCase):
                 c, _ = srv.accept()
             except OSError:
                 return
-            c.recv(4096)
-            time.sleep(delay)
-            if answer is not None:
-                c.sendall(answer)
-            c.close()
+            with c:
+                c.recv(4096)
+                time.sleep(delay)
+                if answer is not None:
+                    try:
+                        c.sendall(answer)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass                # a slow gate's answer after the broker gave up: that is the case under test
         threading.Thread(target=serve, daemon=True).start()
         return path
 

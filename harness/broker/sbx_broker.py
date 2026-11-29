@@ -91,6 +91,10 @@ REASONS = {2: "bad_request", 3: "unknown_tool", 4: "stdout_too_big", 5: "tool_fa
            # the codes a tool picks for a failure it understood (sbx-run forwards 20-29 as they are)
            20: "gate_unauthorized", 21: "gate_refused", 22: "gate_bad_request", 23: "gate_failed",
            24: "gate_unreachable"}
+# The codes the broker itself answers with, besides a job's REASONS: refusals before a job runs, and queue states.
+# The stub has words for every one of these and every REASONS value (harness/stub/test_stub.py runs it for each).
+REFUSALS = ("not_found", "bad_size", "caller_mismatch", "job_key_error", "bad_token", "token_store_full",
+            "token_replayed", "toollist_error", "lane_busy", "sandbox_not_reset", "lockdown_failed", "bad_envelope")
 # Worth a human looking at: the sandbox layer itself misbehaved, or the tool died on a signal.
 ALERT = {"bwrap_failed", "killed_by_signal", "ssh_failed", "bad_envelope"}
 

@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -120,18 +121,23 @@ class Local(unittest.TestCase):
         self.assertIsNotNone(sess)
         results, errors = [], []
 
-        def go():
+        # Each caller sends its own value under the same id, and fake Pi answers all four at once in reverse order, so
+        # an answer routed by the caller's id (or by arrival order) reaches the wrong caller. The old form sent
+        # get_state, whose answers are identical, and passed with answers crossed.
+        def go(i):
             try:
-                results.append(sess.call({"type": "get_state", "id": "COLLIDE"}))
+                results.append((i, sess.call({"type": "echo", "id": "COLLIDE", "value": i, "hold": 4}, timeout=10)))
             except Exception as e:  # pragma: no cover
                 errors.append(e)
 
-        ts = [threading.Thread(target=go) for _ in range(4)]
+        ts = [threading.Thread(target=go, args=(i,)) for i in range(4)]
         [t.start() for t in ts]
         [t.join() for t in ts]
         self.assertEqual(errors, [])
         self.assertEqual(len(results), 4)
-        self.assertTrue(all(r.get("id") == "COLLIDE" for r in results))   # the caller's id is handed back
+        for i, r in results:
+            self.assertEqual(r.get("id"), "COLLIDE")                       # the caller's id is handed back
+            self.assertEqual(r["data"]["value"], i)                        # with the caller's own answer
 
     def test_session_prompt_events_and_replay(self):
         c, s = req(self.base, "/sessions", "POST", {"cwd": tempfile.gettempdir(), "name": "t"})
@@ -979,6 +985,56 @@ class Peering(unittest.TestCase):
 
         env = P.envelope({"from_node": "laptop", "text": "x </  PEER-MESSAGE> y"})
         self.assertEqual(len(P._CLOSE_TAG.findall(env)), 1)
+
+
+class PeerBodies(unittest.TestCase):
+    def test_deep_json_on_pair_is_a_400_and_the_listener_lives(self):
+        # json.loads raises RecursionError, not ValueError, on deep nesting; /peer/pair caught only ValueError.
+        n = Node(self, "b")
+        deep = b"[" * 30000 + b"]" * 30000           # valid JSON, 60 KB (under MAX_BODY), deeper than json.loads allows
+        url = "http://127.0.0.1:%d/peer/pair" % n.port
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(urllib.request.Request(url, data=deep, method="POST"), timeout=5)
+        self.assertEqual(cm.exception.code, 400)
+        self.assertEqual(urllib.request.urlopen("http://127.0.0.1:%d/peer/hello" % n.port, timeout=5).status, 200)
+
+
+class PairRace(unittest.TestCase):
+    def test_racing_first_contacts_for_one_instance_pair_once(self):
+        # The check (already paired?) and the write were two separate lock holds: two first contacts could both pass the
+        # check, both get 200, and the second write replaced the key the first caller was told it shares.
+        d = tempfile.mkdtemp()
+        store = PR.PeerStore(d)
+        me = {"instance": "f" * 16, "name": "me"}
+        inst = "a" * 16
+        orig_write = PR._write
+
+        def slow_write(path, obj):              # widen the window between check and write
+            time.sleep(0.05)
+            orig_write(path, obj)
+
+        results, start = [], threading.Barrier(16)
+
+        def go():
+            _, pub = PR.keypair()
+            start.wait()
+            results.append(PR.accept_pair(me, store, {"instance": inst, "name": "x", "pub": pub.hex(), "nonce": "00" * 16}))
+
+        orig_key = PR.PeerStore.key
+
+        def slow_key(self_, instance):          # a lookup that returns "not paired" and then takes a while
+            r = orig_key(self_, instance)
+            time.sleep(0.05)
+            return r
+
+        with unittest.mock.patch.object(PR, "_write", slow_write), unittest.mock.patch.object(PR.PeerStore, "key", slow_key):
+            ts = [threading.Thread(target=go) for _ in range(16)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+        codes = sorted(c for c, _ in results)
+        self.assertEqual(codes, [200] + [409] * 15)
+        self.assertIsNotNone(store.key(inst))
+        self.assertEqual(PR.PeerStore(d).key(inst), store.key(inst))     # what is on disk is what is in memory
 
 
 class Crypto(unittest.TestCase):

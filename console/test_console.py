@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import threading
+import subprocess
 import unittest
 import unittest.mock
 
@@ -364,6 +365,21 @@ class Firewall(unittest.TestCase):
         self.assertEqual(rows[-1]["dir"], "in")
         self.assertEqual(len(rows), 3)
 
+    def test_fw_drops_reports_a_failing_journal(self):
+        # It used to ignore journalctl's exit status, so a journal it could not read looked like "no drops".
+        CP = subprocess.CompletedProcess
+        line = "sbxfw-drop: IN= OUT=eth0 SRC=10.0.2.15 DST=1.2.3.4 LEN=60 PROTO=TCP SPT=1 DPT=443"
+        for res, drops, err in (
+                (CP([], 0, line + "\n", ""), 1, False),
+                (CP([], 1, "", ""), 0, False),                                   # --grep found nothing
+                (CP([], 1, "", "No journal files were opened due to insufficient permissions.\n"), 0, True),
+                (CP([], 2, "", ""), 0, True)):
+            with self.subTest(rc=res.returncode, stderr=res.stderr[:10]):
+                with unittest.mock.patch.object(c.subprocess, "run", return_value=res):
+                    out = c.fw_drops()
+                self.assertEqual(len(out["drops"]), drops)
+                self.assertEqual("error" in out, err, out)
+
 
 class Tools(unittest.TestCase):
     def setUp(self):
@@ -714,7 +730,8 @@ class Memory(unittest.TestCase):
         for pid, action, text in (("0123456789ABCDEF", "accept", None), ("0123456789abcdef0", "accept", None),
                                   ("0123456789abcdef", "accept", "   "), ("0123456789abcdef", "accept", "x" * 8001),
                                   ("0123456789abcdef", "accept", 5), ("0123456789abcdef", ["accept"], None),
-                                  ("0123456789abcde\n", "accept", None)):
+                                  ("0123456789abcde\n", "accept", None), ("0123456789abcdef\n", "accept", None)):
+            # the last one is 16 good hex digits plus a newline: `$` in .match() lets that through, .fullmatch() does not
             with self.assertRaises(c.Bad, msg=(pid, action, text)):
                 c.memory_decide(pid, action, text)
         self.assertEqual(self.seen, [])
@@ -738,11 +755,11 @@ class Memory(unittest.TestCase):
     def test_a_token_file_cannot_inject_headers(self):
         with open(self.tok, "w") as f:
             f.write("tok\r\nX-Evil: 1\n")
-        try:
+        # http.client refuses a header value with CR/LF, so the request must fail before anything reaches Loom. The
+        # old form (`all(...)` over self.seen, Conflict swallowed) passed on an empty list and proved nothing.
+        with self.assertRaises(c.Conflict):
             c.memory_decide("0123456789abcdef", "accept")
-        except c.Conflict:
-            pass
-        self.assertTrue(all(a is None or "\n" not in a and "X-Evil" not in a for _, _, a, _ in self.seen))
+        self.assertEqual(self.seen, [])
 
     def test_loom_down_is_reported(self):
         with unittest.mock.patch.object(c, "LOOM_URL", "http://127.0.0.1:9"):

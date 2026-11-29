@@ -23,6 +23,10 @@ except ImportError:                     # the schema checks need it; DeskBox its
 def schema_errors(schema, value, path="$"):
     """The subset of JSON Schema tcs.yaml uses. Returns a list of what does not fit."""
     errs = []
+    if "anyOf" in schema:                 # tcs.yaml spells nullable fields this way; fits if any branch fits
+        branches = [schema_errors(b, value, path) for b in schema["anyOf"]]
+        if all(branches):
+            return ["%s: %r fits no anyOf branch (%s)" % (path, value, "; ".join(e[0] for e in branches))]
     types = schema.get("type")
     if types:
         names = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list,
@@ -163,6 +167,26 @@ class OutputSchema(MemqTest):
         out = self.desk(args)
         self.assertEqual(schema_errors(tcs()["output"]["schema"], out), [], args)
         return out
+
+    def test_the_checker_validates_anyof_fields(self):
+        # Neon 2026-11-29: the checker skipped anyOf, so memory_id and updated_at were never checked at all.
+        nullable = tcs()["output"]["schema"]["properties"]
+        def find(node, key):
+            if isinstance(node, dict):
+                if key in node.get("properties", {}):
+                    return node["properties"][key]
+                for v in node.values():
+                    r = find(v, key)
+                    if r:
+                        return r
+            return None
+        for key, limit in (("memory_id", 80), ("updated_at", 32)):
+            sch = find(nullable, key)
+            self.assertIn("anyOf", sch, key)
+            self.assertEqual(schema_errors(sch, None), [], key)
+            self.assertEqual(schema_errors(sch, "x" * limit), [], key)
+            self.assertNotEqual(schema_errors(sch, "x" * (limit + 1)), [], key)
+            self.assertNotEqual(schema_errors(sch, 7), [], key)
 
     def test_input_schema_matches_what_run_py_reads(self):
         props = tcs()["input"]["properties"]

@@ -150,6 +150,16 @@ class PeerStore:
             self.d[instance] = {"name": name, "key": key.hex(), "paired_at": time.time()}
             _write(self.path, self.d)
 
+    def put_new(self, instance: str, name: str, key: bytes) -> bool:
+        """put, only if the instance is not already paired; False if it is. One lock for the check and the write, so
+        two first contacts racing for one instance cannot both be told they paired."""
+        with self.lock:
+            if instance in self.d:
+                return False
+            self.d[instance] = {"name": name, "key": key.hex(), "paired_at": time.time()}
+            _write(self.path, self.d)
+            return True
+
     def key(self, instance: str) -> bytes | None:
         with self.lock:
             r = self.d.get(instance)
@@ -212,9 +222,8 @@ def accept_pair(me: dict, store: PeerStore, body: dict) -> tuple[int, dict]:
         return 400, {"error": "need {instance, name, pub(32B hex), nonce(16B hex)}"}
     # A known instance keeps its key and name: anyone on the same login could otherwise replace both by asking. The
     # operator forgets it here first (DELETE /pairings/<instance>), then the next send pairs again.
-    if store.key(inst):
+    if not store.put_new(inst, name, key):
         return 409, {"error": "already paired with this instance; forget it on this side first"}
-    store.put(inst, name, key)
     return 200, {"instance": me["instance"], "name": me["name"], "pub": spub.hex(), "nonce": snonce,
                  "confirm": confirm_tag(key, cpub, spub)}
 

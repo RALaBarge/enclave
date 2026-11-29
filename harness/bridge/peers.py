@@ -177,7 +177,7 @@ def make_peer_server(host, port, me, store, inbox, nonces, auth, on_message=None
                     return self._send(403, {"error": "first contact is only accepted from this tailnet login"})
                 try:
                     body = json.loads(raw)
-                except ValueError:
+                except (ValueError, RecursionError):
                     return self._send(400, {"error": "bad JSON"})
                 return self._send(*PR.accept_pair(me, store, body))
             if self.path != "/peer/message":

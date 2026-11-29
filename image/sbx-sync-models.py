@@ -28,6 +28,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -37,6 +38,7 @@ AGENT_DIR = os.environ.get("SBX_AGENT_DIR", "/var/lib/pi-bridge/.pi/agent")
 CWD = os.environ.get("SBX_CWD", "/var/lib/pi-bridge-work")
 OWNER = os.environ.get("SBX_OWNER", "pibridge:pibridge")
 PROVIDER = "openrouter"
+POLICY = os.environ.get("SBX_FW_POLICY", "/etc/sbxfw/policy.json")
 MAX_CATALOG = 8 * 1024 * 1024
 MAX_MODELS = 800
 ID_RE = re.compile(r"^[A-Za-z0-9._~:/@+-]{1,200}$")
@@ -63,6 +65,23 @@ def http_json(url, method="GET", body=None, timeout=30, cap=MAX_CATALOG):
         return json.loads(raw or b"null")
     except ValueError:
         die("%s did not answer with JSON" % url)
+
+
+def build_window_open(now=None):
+    """True while the operator has the build firewall profile active. Listing Pi's models opens a bridge session, and
+    every new session locks the firewall down to the session profile, which would close that window behind their back.
+    An unreadable or odd policy file counts as no window: the sync then runs, as it always did."""
+    try:
+        with open(POLICY, encoding="utf-8") as f:
+            p = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return False
+    if not isinstance(p, dict) or p.get("active") != "build":
+        return False
+    until = p.get("active_until", 0)
+    if not isinstance(until, int) or isinstance(until, bool) or until < 0:
+        return False
+    return until == 0 or until > (time.time() if now is None else now)
 
 
 def pi_openrouter_models():
@@ -97,7 +116,7 @@ def entry_for(m, compat):
     if not isinstance(m, dict):
         return None
     mid = m.get("id")
-    if not isinstance(mid, str) or not ID_RE.fullmatch(mid):
+    if not isinstance(mid, str) or not ID_RE.fullmatch(mid) or mid.endswith(":batch"):   # batch-API variants are not for chat
         return None
     arch = m.get("architecture") if isinstance(m.get("architecture"), dict) else {}
     if "text" not in (arch.get("output_modalities") or []):
@@ -182,6 +201,9 @@ def write_atomic(path, text):
 def main():
     if OWNER and os.geteuid() != 0:
         die("run as root")
+    if build_window_open():
+        print("sbx-sync-models: the build firewall window is open; skipped so it stays open (next run tries again)")
+        return
     doc = http_json(CATALOG_URL)
     catalog = doc.get("data") if isinstance(doc, dict) else None
     if not isinstance(catalog, list) or not catalog:

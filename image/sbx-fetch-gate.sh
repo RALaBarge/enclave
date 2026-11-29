@@ -12,19 +12,25 @@
 # exits 0. Bitwarden unreachable: the files are left as they are and this exits 1.
 set -eu
 umask 077
-[ "$(id -u)" = 0 ] || { echo "sbx-fetch-gate: run as root" >&2; exit 1; }
-getent group sbx >/dev/null || { echo "sbx-fetch-gate: no sbx group; refusing to write a file only root could read" >&2; exit 1; }
+TOKEN_FILE=${SBX_TOKEN_FILE:-/etc/sbx/bws-token}
+BWS_ENV=${SBX_BWS_ENV:-/etc/sbx/bws.env}
+TOOLS=${SBX_TOOLS:-/opt/sbx/tools}
+OWNER=${SBX_GATE_OWNER-root:sbx}                 # empty only in tests (image/test_fetch_gate.py): no chown, no root
+if [ -n "$OWNER" ]; then
+  [ "$(id -u)" = 0 ] || { echo "sbx-fetch-gate: run as root" >&2; exit 1; }
+  getent group sbx >/dev/null || { echo "sbx-fetch-gate: no sbx group; refusing to write a file only root could read" >&2; exit 1; }
+fi
 
 clear_gate() {
-  rm -f /opt/sbx/tools/page/gate /opt/sbx/tools/fetch/gate
+  rm -f "$TOOLS/page/gate" "$TOOLS/fetch/gate"
   echo "sbx-fetch-gate: $1; gate files removed, page and fetch will fail until SBX_GATE is set" >&2
   exit 0
 }
 
-token=$(grep -sv '^[[:space:]]*#' /etc/sbx/bws-token | tr -d '[:space:]' || true)
-[ -n "$token" ] || clear_gate "no /etc/sbx/bws-token"
-# shellcheck disable=SC1091
-. /etc/sbx/bws.env
+token=$(grep -sv '^[[:space:]]*#' "$TOKEN_FILE" | tr -d '[:space:]' || true)
+[ -n "$token" ] || clear_gate "no $TOKEN_FILE"
+# shellcheck disable=SC1090
+. "$BWS_ENV"
 list=$(BWS_ACCESS_TOKEN=$token bws secret list "${BWS_PROJECT_ID:?}" --output json) \
   || { echo "sbx-fetch-gate: Bitwarden failed, gate files unchanged" >&2; exit 1; }
 val=$(printf '%s' "$list" | python3 -c '
@@ -34,11 +40,11 @@ if len(v) == 1 and re.fullmatch(r"http://[A-Za-z0-9.-]+:[0-9]{1,5} \S{32,128}", 
     print(v[0].strip())') || true
 [ -n "$val" ] || clear_gate "SBX_GATE missing, duplicated, or not \"http://HOST:PORT TOKEN\""
 for t in page fetch; do
-  [ -d "/opt/sbx/tools/$t" ] || continue
-  tmp=$(mktemp "/opt/sbx/tools/$t/.gate.XXXXXX")
+  [ -d "$TOOLS/$t" ] || continue
+  tmp=$(mktemp "$TOOLS/$t/.gate.XXXXXX")
   printf '%s\n' "$val" >"$tmp"
-  chown root:sbx "$tmp"
+  [ -z "$OWNER" ] || chown "$OWNER" "$tmp"
   chmod 640 "$tmp"
-  mv -f "$tmp" "/opt/sbx/tools/$t/gate"
+  mv -f "$tmp" "$TOOLS/$t/gate"
 done
 echo "sbx-fetch-gate: gate file written for page and fetch"

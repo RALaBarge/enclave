@@ -244,7 +244,7 @@ export function update(m) {
     const ok = m.status === 200 && m.body && m.body.success, d = ok ? m.body.data : null;
     if (m.id === "state" && d) { model = d.model || model; level = d.thinkingLevel || level; compacting = !!d.isCompacting; }
     if (m.id === "stats" && d) stats = d;
-    if (m.id === "models" && d && Array.isArray(d.models)) models = d.models.slice(0, 500);
+    if (m.id === "models" && d && Array.isArray(d.models)) models = d.models.filter((x) => !(x && typeof x.id === "string" && x.id.endsWith(":batch"))).slice(0, 500);  // batch-API variants are not for chat
     if (m.id === "setmodel" && d) { model = d; out.calls = refresh(); }
     if (m.id === "setlevel" && ok) out.calls = refresh();
     if (m.id === "compact") { compacting = false; if (ok) { last().parts.push({ k: "note", text: "compacted: " + fmtN(d && d.tokensBefore) + " → ~" + fmtN(d && d.estimatedTokensAfter) + " tokens" }); out.calls = refresh(); } }

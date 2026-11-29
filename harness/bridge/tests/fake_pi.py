@@ -3,6 +3,7 @@ import json
 import sys
 
 msgs = []
+held = []                    # echo replies held back, then sent newest first
 for line in sys.stdin.buffer:
     cmd = json.loads(line)
     t, cid = cmd.get("type"), cmd.get("id")
@@ -21,6 +22,12 @@ for line in sys.stdin.buffer:
         out({"type": "response", "id": cid, "command": t, "success": True, "data": {"messages": msgs}})
     elif t == "get_state":
         out({"type": "response", "id": cid, "command": t, "success": True, "data": {"model": "fake"}})
+    elif t == "echo":           # answers with the caller's value; with "hold": n, answers n at a time in reverse order
+        held.append({"type": "response", "id": cid, "command": t, "success": True, "data": {"value": cmd.get("value")}})
+        if len(held) >= int(cmd.get("hold", 1)):
+            for r in reversed(held):
+                out(r)
+            held.clear()
     elif t == "extension_ui_response" and cmd.get("id") == "crash":
         sys.exit(3)
     elif t == "extension_ui_response":

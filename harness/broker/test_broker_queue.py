@@ -270,25 +270,8 @@ class BrokerTest(unittest.TestCase):
             sbx_broker.job_token_mac(b"0123456789abcdef-secret", "greet-sbx", "job-1", 1, 1000),
             "c9cc4c00384942a57393589f4d4b0e1af71045787e690e648ed8357aee7d5ff1")
 
-    def test_the_shipped_stub_sends_its_contract_as_caller(self):
-        # The broker now refuses a request without a matching caller, so a stub
-        # that stopped sending one would fail every call. Text check only: the
-        # stub hardcodes /deskbox paths and cannot be run here.
-        with open(os.path.join(HERE, "..", "stub", "run.py"), encoding="utf-8") as f:
-            text = f.read()
-        self.assertIn('caller = os.environ.get("DESKBOX_TOOL", "")', text)
-        self.assertIn('"caller": caller', text)
-        for env in ("DESKBOX_JOB_ID", "DESKBOX_ATTEMPT", "DESKBOX_JOB_TS", "DESKBOX_JOB_MAC"):
-            self.assertIn(env, text)
-
-    def test_every_broker_reason_has_words_in_the_stub(self):
-        # A reason with no hint reaches the agent as a bare code. The gate's reasons are the ones the agent can act on.
-        with open(os.path.join(HERE, "..", "stub", "run.py"), encoding="utf-8") as f:
-            text = f.read()
-        for code in (20, 21, 22, 23, 24):
-            self.assertIn('"%s":' % sbx_broker.REASONS[code], text)
-        for reason in ("tool_failed", "sandbox_timeout", "stdout_not_json", "bad_request"):
-            self.assertIn('"%s":' % reason, text)
+    # The stub's request shape (caller, job token) and its words for every broker code are checked by running the
+    # stub itself: harness/stub/test_stub.py. Those checks used to be substring tests of run.py's source here.
 
     # -- malformed requests answer, they do not drop the connection ------
 

@@ -27,12 +27,13 @@ SOCKET = "/deskbox/broker.sock"
 IN_DIR, OUT_DIR = "/deskbox/in", "/deskbox/out"
 NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
 
-# Rewritten by sync.py from the contract's timeout_ms: queue wait (60 s) + the
-# tool's own budget + 15 s + reset (300 s) + margin, which is the broker's own
-# worst case. The literal here is only the floor for a hand-copied stub; a
-# timeout below that sum makes the client give up on a job the broker is still
-# running, and the desk records a failure for work that succeeded.
-CLIENT_TIMEOUT = 375
+# Rewritten by sync.py (stub_timeout) from the tool's tools.list budget: queue
+# wait (300 s) + a retried reset (300 s) + the tool's own budget + 15 s + 30 s
+# margin, which is the broker's own worst case. The literal here is that sum for
+# a zero budget, the floor for a hand-copied stub; a timeout below it makes the
+# client give up on a job the broker is still running, and the desk records a
+# failure for work that succeeded.
+CLIENT_TIMEOUT = 645
 
 # What the broker's reason codes mean, in words the agent can act on. The broker sends only a code from its own
 # fixed list, so nothing the sandbox wrote reaches this text.
@@ -53,6 +54,21 @@ HINTS = {
     "lane_busy": "the sandbox is busy with other jobs and the wait ran out; try again shortly.",
     "sandbox_not_reset": "the sandbox is being reset after a failed reset; try again shortly.",
     "lockdown_failed": "the core could not lock the firewall down for a network job, so the job was not run.",
+    "unknown_tool": "the sandbox has no such tool enabled; it may be switched off in the console.",
+    "bwrap_failed": "the sandbox could not start the tool's isolation; this is a sandbox fault, not the input. Tell Ryan.",
+    "killed_by_signal": "the tool was killed (out of memory or a crash). A smaller input may work.",
+    "bad_output_files": "the tool returned output files the sandbox refused (bad names or too large).",
+    "request_too_big": "the request (input plus files) is too large for the sandbox.",
+    "ssh_failed": "the core could not reach the sandbox box. Retrying will not help until Ryan fixes it.",
+    "bad_envelope": "the sandbox sent back a reply the core could not read; this is a sandbox fault. Tell Ryan.",
+    "not_found": "the stub asked the broker for something it does not serve; the stub is out of date. Tell Ryan.",
+    "bad_size": "the request size was missing or too large.",
+    "caller_mismatch": "the broker refused the call: this stub's contract does not match the tool it asked for. Tell Ryan.",
+    "job_key_error": "the core cannot read its job key, so no tool can run. Tell Ryan.",
+    "bad_token": "the job's token did not verify; retrying the same call will not help. Tell Ryan if it repeats.",
+    "token_store_full": "the core is refusing new jobs for a moment; try again shortly.",
+    "token_replayed": "this job's token was already used; a job runs at most once. Start a new call.",
+    "toollist_error": "the core cannot read its tool list, so no tool can run. Tell Ryan.",
 }
 REASON_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 

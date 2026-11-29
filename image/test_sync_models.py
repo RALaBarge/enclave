@@ -88,7 +88,8 @@ class Sync(unittest.TestCase):
 
     def run_sync(self):
         base = "http://127.0.0.1:%d" % self.srv.server_port
-        env = dict(os.environ, SBX_MODELS_URL=base + "/models", SBX_BRIDGE_URL=base, SBX_AGENT_DIR=self.dir, SBX_OWNER="")
+        env = dict(os.environ, SBX_MODELS_URL=base + "/models", SBX_BRIDGE_URL=base, SBX_AGENT_DIR=self.dir, SBX_OWNER="",
+                   SBX_FW_POLICY=os.path.join(self.dir, "policy.json"))
         return subprocess.run([sys.executable, "-B", SCRIPT], capture_output=True, text=True, env=env, timeout=60)
 
     def models(self):
@@ -99,12 +100,11 @@ class Sync(unittest.TestCase):
         p = self.run_sync()
         self.assertEqual(p.returncode, 0, p.stderr)
         ms = {m["id"]: m for m in self.models()}
-        self.assertEqual(set(ms), {"g/new", "g/new:batch"})              # a/old and b/old are Pi's own
+        self.assertEqual(set(ms), {"g/new"})        # a/old and b/old are Pi's own; :batch variants are not for chat
         g = ms["g/new"]
         self.assertEqual((g["cost"]["input"], g["cost"]["output"]), (3.0, 15.0))
         self.assertEqual((g["contextWindow"], g["maxTokens"], g["reasoning"], g["input"]), (100000, 8000, True, ["text", "image"]))
         self.assertEqual(g["compat"], COMPAT)
-        self.assertEqual(ms["g/new:batch"]["cost"]["input"], 1.5)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.dir, "models.json")).st_mode), 0o600)
         self.assertEqual(Fake.deleted, ["/sessions/0123456789ab"])        # the throwaway session is removed
 
@@ -115,7 +115,7 @@ class Sync(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("nothing to change", p.stdout)
         self.assertEqual(open(os.path.join(self.dir, "models.json")).read(), first)
-        self.assertEqual(len(self.models()), 2)
+        self.assertEqual(len(self.models()), 1)
 
     def test_a_dropped_model_goes_a_new_one_arrives_and_pis_own_never_does(self):
         self.run_sync()
@@ -169,6 +169,35 @@ class Sync(unittest.TestCase):
         Fake.catalog = []
         self.assertEqual(self.run_sync().returncode, 1)
         self.assertEqual(open(os.path.join(self.dir, "models.json")).read(), before)
+
+    # Listing Pi's models opens a bridge session, and a new session locks the firewall down: never while the operator
+    # has the build window open.
+    def policy(self, active, until):
+        with open(os.path.join(self.dir, "policy.json"), "w") as f:
+            json.dump({"active": active, "active_until": until}, f)
+
+    def test_an_open_build_window_skips_the_run_without_touching_the_bridge(self):
+        for until in (0, 4102444800):                         # no end, and an end in 2100
+            with self.subTest(until=until):
+                self.policy("build", until)
+                p = self.run_sync()
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertIn("build firewall window is open", p.stdout)
+                self.assertFalse(os.path.exists(os.path.join(self.dir, "models.json")))
+                self.assertEqual(Fake.deleted, [])            # no session was created, so none was removed
+
+    def test_an_expired_window_or_the_session_profile_runs_as_usual(self):
+        for active, until in (("build", 1), ("session", 0)):
+            with self.subTest(active=active):
+                self.policy(active, until)
+                p = self.run_sync()
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual({m["id"] for m in self.models()}, {"g/new"})
+
+    def test_an_unreadable_policy_does_not_stop_the_sync(self):
+        with open(os.path.join(self.dir, "policy.json"), "w") as f:
+            f.write("{not json")
+        self.assertEqual(self.run_sync().returncode, 0)
 
 
 if __name__ == "__main__":

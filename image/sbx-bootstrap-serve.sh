@@ -16,7 +16,7 @@ cleanup() {
   h=$(nft -a list chain inet sbxfw input | sed -n 's/.*sbx bootstrap (temporary).*# handle \([0-9]*\).*/\1/p')
   for x in $h; do nft delete rule inet sbxfw input handle "$x"; done
   [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null || true
-  rm -rf "$d"
+  rm -rf "$d" "$log"
 }
 trap cleanup EXIT
 runuser -u nobody -- timeout "$SECS" python3 -m http.server 8000 --bind 10.77.0.1 --directory "$d" >"$log" 2>&1 &

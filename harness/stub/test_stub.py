@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STUB = os.path.join(HERE, "run.py")
@@ -132,6 +133,23 @@ class Stub(unittest.TestCase):
                 rc, out, err = self.run_stub()
                 self.assertEqual((rc, out), (1, ""))
                 self.assertEqual(err.strip(), "sbx stub failed: broker status 502")
+
+    def test_every_code_the_broker_can_send_has_words(self):
+        # A code with no hint reaches the agent as a bare word it cannot act on.
+        sys.path.insert(0, os.path.join(HERE, "..", "broker"))
+        with unittest.mock.patch.dict(os.environ, {"SBX_HOST": "192.0.2.10", "SBX_KEY": "/nonexistent",
+                                                    "SBX_RESET_CMD": "", "SBX_GATE_SOCKET": ""}):
+            import sbx_broker                    # reads its config at import; only the code lists are used here
+        codes = sorted(set(sbx_broker.REASONS.values()) | set(sbx_broker.REFUSALS))
+        self.assertGreaterEqual(len(codes), 28)
+        self.broker()
+        for code in codes:
+            with self.subTest(code=code):
+                self.answer = http(502, {"error": code})
+                rc, out, err = self.run_stub(start_broker=False)
+                self.assertEqual((rc, out), (1, ""))
+                self.assertTrue(err.startswith("sbx stub failed: %s: " % code), err)
+                self.assertNotIn("gave no further detail", err)
 
     def test_a_reply_cut_short_prints_nothing_and_writes_nothing(self):
         # What arrived parses as a whole envelope; only the Content-Length says the rest never came.

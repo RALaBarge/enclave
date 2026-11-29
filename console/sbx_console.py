@@ -634,6 +634,8 @@ def fw_drops():
     try:
         p = subprocess.run(["journalctl", "-k", "-g", "sbxfw-drop", "-n", "500", "-o", "cat", "--no-pager"],
                            capture_output=True, text=True, timeout=10)
+        if p.returncode not in (0, 1) or (p.returncode == 1 and p.stderr.strip()):   # 1 with no stderr: no matches
+            return {"drops": [], "error": "journalctl failed: " + (p.stderr.strip()[:200] or "exit %d" % p.returncode)}
         return {"drops": parse_drops(p.stdout.splitlines())}
     except (OSError, subprocess.TimeoutExpired):
         return {"drops": [], "error": "journal unavailable (is the service user in group systemd-journal?)"}
