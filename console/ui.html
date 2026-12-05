@@ -261,7 +261,8 @@ async function loadMemory(){
     const ta=el("textarea",{value:p.text}),by=el("span",{className:"pill"+(p.by==="ryan"?"":" warn")},"by "+p.by);
     const decide=(action)=>act(async()=>{const body={id:p.id,action};if(action==="accept"&&ta.value.trim()!==p.text)body.text=ta.value;
       await api("/api/memory/decide",body);toast(action==="accept"?"Accepted; it moves into memory at the next memq pop":"Rejected");loadMemory()});
-    const kids=[el("div",{className:"row mut"},by,el("span",{className:"mono"},p.id),hhmmss(p.created_at)),ta];
+    const src=p.cites_untrusted?el("span",{className:"pill warn",title:"Cites tool output: text from outside the conversation. Check the source rows before accepting."},"from tool output"):"";
+    const kids=[el("div",{className:"row mut"},by,src,el("span",{className:"mono"},p.id),hhmmss(p.created_at)),ta];
     if(p.note)kids.push(el("div",{className:"mut"},"Note: "+p.note));
     const row=el("div",{className:"row"},el("button",{className:"b p",onclick:()=>decide("accept")},"Accept"),
       el("button",{className:"b d",onclick:()=>decide("reject")},"Reject"));
@@ -273,7 +274,7 @@ async function loadMemory(){
   const acc=$("mem-accepted");acc.replaceChildren();
   r.accepted.forEach(p=>acc.append(el("div",{className:"prop"},el("div",{className:"row mut"},el("span",{className:"pill"},"by "+p.by),"accepted "+hhmmss(p.decided_at)),el("div",{},p.text))));
   if(!r.accepted.length)acc.append(el("div",{className:"mut"},"None."));
-  const l=r.ledger||{};$("mem-stats").textContent="("+r.memories.length+" active; ledger: "+(l.events||0)+" events, "+(l.untrusted||0)+" untrusted, "+(l.unembedded||0)+" waiting to be embedded)";
+  const l=r.ledger||{};$("mem-stats").textContent="("+r.memories.length+" active; ledger: "+(l.events||0)+" events, "+(l.untrusted||0)+" untrusted)";
   const mem=$("mem-active");mem.replaceChildren();
   const tb=el("tbody");r.memories.forEach(m=>{const src=m.source&&m.source.proposal?"proposal "+m.source.proposal+", by "+m.source.by:"";
     tb.append(el("tr",{},el("td",{},m.text),el("td",{className:"mut mono"},src),el("td",{className:"mut"},hhmmss(m.updated_at)),

@@ -67,7 +67,7 @@ print(next((m["digest"] for m in json.load(sys.stdin)["models"] if m["name"] == 
 #    and a `loom` binary do NOT exist. Correct entry point: `python /opt/loom/run.py serve`
 #    (install.sh's systemd unit uses the same form). run.py -> cli.main() -> main.serve().
 #  - Bind: serve() uses LOOM_BIND_HOST, default 127.0.0.1 (set explicitly below). Port: LOOM_PORT, default 9741.
-#  - Env read: LOOM_DB_PATH (default ~/.loom/loom.db), LOOM_OLLAMA_URL (default http://localhost:11434),
+#  - Env read: LOOM_DATA_DIR (default ~/.loom; events.db + memories.db), LOOM_OLLAMA_URL (default http://localhost:11434),
 #    LOOM_EMBED_MODEL (default nomic-embed-text), LOOM_PORT, LOOM_BIND_HOST. (LOOM_URL/LOOM_MODEL are CLI-only.)
 #  - Store.__init__ mkdirs the DB parent dir (parents=True), so /var/lib/loom is fine either way.
 #  - sqlite-vec: pip wheel only (sqlite_vec.load(conn) after enable_load_extension(True)); no apt package needed.
@@ -91,7 +91,7 @@ Wants=ollama.service
 [Service]
 User=loom
 WorkingDirectory=/opt/loom
-Environment=LOOM_OLLAMA_URL=http://127.0.0.1:11434 LOOM_EMBED_MODEL=${EMBED_MODEL} LOOM_BIND_HOST=127.0.0.1 LOOM_PORT=9741 LOOM_DB_PATH=/var/lib/loom/loom.db LOOM_TOKENS_DIR=/etc/loom
+Environment=LOOM_OLLAMA_URL=http://127.0.0.1:11434 LOOM_EMBED_MODEL=${EMBED_MODEL} LOOM_BIND_HOST=127.0.0.1 LOOM_PORT=9741 LOOM_DATA_DIR=/var/lib/loom LOOM_TOKENS_DIR=/etc/loom
 ExecStart=/opt/loom/.venv/bin/python /opt/loom/run.py serve
 Restart=on-failure
 NoNewPrivileges=yes

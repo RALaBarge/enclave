@@ -57,7 +57,9 @@ _LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class Fail(Exception):
-    pass
+    def __init__(self, msg, code=None, body=""):
+        super().__init__(msg)
+        self.code, self.body = code, body
 
 
 def _http(url, body=None, headers=None):
@@ -79,7 +81,8 @@ def _http(url, body=None, headers=None):
                     raise Fail("%s: no full reply in %d s" % (urllib.parse.urlsplit(url).netloc, TIMEOUT))
             return json.loads(out)
     except urllib.error.HTTPError as e:
-        raise Fail("%s said %d %s" % (urllib.parse.urlsplit(url).netloc, e.code, e.read(300).decode(errors="replace")))
+        body = e.read(300).decode(errors="replace")
+        raise Fail("%s said %d %s" % (urllib.parse.urlsplit(url).netloc, e.code, body), e.code, body)
     except (urllib.error.URLError, OSError, ValueError, RecursionError) as e:
         raise Fail("%s: %s" % (urllib.parse.urlsplit(url).netloc, e))
 
@@ -207,7 +210,16 @@ class Proposer:
                     for item in ask_model(window, existing):
                         if item["text"] in existing:      # queued by a run that died before its cursor save
                             continue
-                        self._push(item)
+                        try:
+                            self._push(item)
+                        except Fail as e:
+                            # Loom refuses text that holds a secret for good; asking the model again would get the
+                            # same answer every run and hold this session forever. Drop that one candidate.
+                            if e.code == 400 and '"refused:' in e.body:
+                                print("propose: session %s: Loom refused a candidate (%s)" % (sid, e.body[:120]),
+                                      file=sys.stderr, flush=True)
+                                continue
+                            raise
                         existing.append(item["text"])
                         queued += 1
                 except Fail as e:                 # this session waits for the next run; the others go on

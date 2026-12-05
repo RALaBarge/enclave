@@ -37,6 +37,7 @@ class World:
         self.model = {"memories": [{"text": "The core is named ai.", "events": [2], "why": "said"}]}
         self.model_raw = self.trickle = None
         self.push_fail_after = self.refuse_text = None
+        self.queue_full = False
         self.prompts, self.proposals = [], []
         w = self
 
@@ -96,6 +97,10 @@ class World:
                         return self.reply(500, {"error": "disk full"})
                     if body["text"] == w.refuse_text:
                         return self.reply(400, {"error": "forgotten events: [2]"})
+                    if "sk-or-v1-" in body["text"]:
+                        return self.reply(400, {"error": "refused: text looks like it holds a secret (openrouter_api_key)"})
+                    if w.queue_full:
+                        return self.reply(429, {"error": "review queue full (200 pending proposals)"})
                     if not all(type(e) is int for e in body["events"]):
                         return self.reply(400, {"error": "events must be a list of event seq numbers"})
                     w.proposals.append(body)
@@ -221,6 +226,26 @@ class Forgotten(Base):
         self.assertEqual(self.texts(), ["The printer is called inky."])
         with open(self.state) as f:
             self.assertEqual(json.load(f)["cursor"], {"T": 10})     # S waits for the next run
+
+
+    def test_a_candidate_loom_refuses_as_a_secret_is_dropped_and_the_session_moves_on(self):
+        """Loom 400 'refused: ... secret': the model would propose it again every run, so skip it, keep the rest."""
+        self.w.model = {"memories": [{"text": "The key is sk-or-v1-" + "a" * 48, "events": [2]},
+                                     {"text": "The core is named ai.", "events": [2]}]}
+        self.assertEqual(self.run_once(), 1)
+        self.assertEqual(self.texts(), ["The core is named ai."])
+        with open(self.state) as f:
+            self.assertEqual(json.load(f)["cursor"], {"S": 4})
+        self.assertEqual(self.run_once(), 0)
+        self.assertEqual(len(self.w.prompts), 1)                    # the session is not read again
+
+    def test_a_full_review_queue_makes_the_session_wait(self):
+        """Loom 429: nothing is lost, the session is read again once Ryan has decided some."""
+        self.w.queue_full = True
+        self.assertEqual(self.run_once(), 0)
+        self.assertFalse(os.path.exists(self.state))                # no cursor moved, nothing saved
+        self.w.queue_full = False
+        self.assertEqual(self.run_once(), 1)
 
 
 # ── 4. bounds ──────────────────────────────────────────────────────

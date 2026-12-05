@@ -43,6 +43,14 @@ and the console through an SSH tunnel as `sbxadmin`.
     cost/latency ledger; turn bundle export.
 12. **Tests that cannot fail (review O):** a few tests assert the implementation's own constant or a cwd the test chose; see the
     2026-10-18 review report.
+13. **Model-set timeout per job** (idea from microsoft/FreeHand, reviewed 2026-12-05): today `sbx_broker.py` takes
+    `timeout_s` from the tool's contract, clamped to `SBX_MAX_TIMEOUT` (120). Let the call carry an optional `timeout_s`,
+    clamped to the contract's value and the broker maximum (raise the maximum for long jobs, the serial lane is held
+    meanwhile). On timeout kill the job's whole process group on sbx, not only the top process (check what sbx does now).
+    Tell the model in the tool description to detach long jobs and read their log later.
+14. **Trimmed output instead of `toobig`** (same source): output over `SBX_MAX_OUT` (1 MiB) fails the job today. Keep the
+    full output on sbx as a log file and return head + tail with a marker and the log's path, so the model can read the
+    part it needs with a follow-up job. Output stays untrusted either way.
 
 ## Done (milestones)
 
