@@ -208,6 +208,25 @@ assert not e.get("root"), "running as root"
   fi
 }
 
+# desk-remote is optional and installed off. When it runs: no token, a wrong token and a wrong scheme are all 401, the
+# config is unreadable to others, and sshd confines sbxremote to the one tunnel. Nothing here sends a tool call.
+check_desk_remote() {
+  if ! systemctl is-active --quiet desk-remote; then skip desk-remote "not enabled (docs/REMOTE.md)"; return; fi
+  local R=http://127.0.0.1:8081 code bad="" mode
+  for h in "" "Authorization: Bearer dr_wrong" "Authorization: Basic Zm9vOmJhcg=="; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 ${h:+-H "$h"} "$R/tools")
+    [ "$code" = 401 ] || bad="$bad [${h:-no auth}: $code]"
+  done
+  [ -z "$bad" ] || { fail desk-remote "unauthenticated request not refused:$bad"; return; }
+  mode=$(stat -c %a /etc/sbx/remote.json 2>/dev/null)
+  case "$mode" in *[0-7]0|"") ;; *) fail desk-remote "/etc/sbx/remote.json mode $mode is readable by others"; return ;; esac
+  if sshd -T -C user=sbxremote,host=localhost,addr=127.0.0.1 2>/dev/null | grep -qx 'permitopen 127.0.0.1:8081'; then
+    pass desk-remote "401 without a valid token; sbxremote may forward to 8081 only"
+  else
+    fail desk-remote "sshd does not confine sbxremote to 127.0.0.1:8081"
+  fi
+}
+
 # greet the whole way round, from the side an agent sees it: desk -> stub
 # (inside bwrap, network:false) -> broker socket -> ssh -> sbx-run -> greet.
 check_desk_e2e() {
@@ -413,6 +432,7 @@ check_lockdown
 check_session_gate
 check_deskbox
 check_desk_service
+check_desk_remote
 check_bwrap
 check_greet_e2e
 check_desk_e2e
