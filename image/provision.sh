@@ -279,6 +279,22 @@ for u in loomship.service loom-propose.service loom-propose.timer; do install -m
 if [ -d /opt/deskbox/tools/memq ]; then
   install -m 0600 -o deskbox -g deskbox /etc/loom/memq.token /opt/deskbox/tools/memq/memq.token
 fi
+# desk-remote: token-authenticated proxy to the desk for a harness on another machine, reached over SSH as sbxremote
+# (setup-core.sh). Installed but not enabled, and it allows no tool until /etc/sbx/remote.json lists some (docs/REMOTE.md).
+id deskremote &>/dev/null || useradd --system --home /nonexistent --shell /usr/sbin/nologin deskremote
+id sbxremote &>/dev/null || useradd --create-home --shell /usr/sbin/nologin sbxremote && usermod -p '*' sbxremote
+install -d -m 755 /opt/desk-remote
+install -m 644 "$ROOT/harness/remote/desk_remote.py" /opt/desk-remote/
+install -m 755 /dev/stdin /usr/local/sbin/desk-remote <<'EOS'
+#!/bin/sh
+# desk-remote add|revoke|list: manage remote clients (config /etc/sbx/remote.json)
+exec python3 -B /opt/desk-remote/desk_remote.py "$@"
+EOS
+if [ ! -f /etc/sbx/remote.json ]; then
+  install -m 640 -o root -g deskremote /dev/null /etc/sbx/remote.json
+  echo '{"clients": {}, "tools": []}' >/etc/sbx/remote.json
+fi
+install -m 644 "$ROOT/harness/systemd/desk-remote.service" /etc/systemd/system/
 install -m 755 "$HERE/smoke-test.sh" /usr/local/sbin/sbx-smoke-test
 install -m 755 "$HERE/sbx-regen-hostkeys.sh" /usr/local/sbin/sbx-regen-hostkeys
 [ -f /etc/sbx/broker.env ] || install -m 640 "$ROOT/harness/broker/broker.env.example" /etc/sbx/broker.env

@@ -72,12 +72,12 @@ if getent group sbxconsole >/dev/null; then chgrp sbxconsole "$ENV_FILE"; fi
 # ---- sshd: loopback only, key auth only, the operator sbxadmin (tty) and nobody else ----
 # The operator reaches it from the tailnet through `tailscale serve --tcp 22 tcp://127.0.0.1:22` (SETUP.md); nothing
 # else can, because sshd never listens off loopback. sbxadmin may forward to exactly two loopback ports, the bridge
-# (UI/API, 9760) and the firewall console (8787); nobody else may forward anything.
+# (UI/API, 9760) and the firewall console (8787); sbxremote may forward to desk-remote (8081) only; nobody else may forward anything.
 cat >"$SSHD_SNIP" <<'EOF'
 # managed by image/setup-core.sh
 ListenAddress 127.0.0.1
 AddressFamily inet
-AllowUsers sbxadmin
+AllowUsers sbxadmin sbxremote
 PermitRootLogin no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
@@ -94,6 +94,11 @@ Match User sbxadmin
     PermitTTY yes
     AllowTcpForwarding local
     PermitOpen 127.0.0.1:9760 127.0.0.1:8787
+# sbxremote: tunnel to desk-remote (8081) and nothing else; no tty, no command (docs/REMOTE.md).
+Match User sbxremote
+    AllowTcpForwarding local
+    PermitOpen 127.0.0.1:8081
+    ForceCommand /usr/sbin/nologin
 EOF
 chmod 644 "$SSHD_SNIP"
 rm -f /etc/ssh/sshd_config.d/10-sbx-lite.conf          # an install from before lite mode was removed
