@@ -13,7 +13,10 @@ desk directly. The proxy allows only:
 
 - `GET /tools`, `GET /tools/{name}`: filtered to the allowlist.
 - `POST /tools/{name}?wait=` with `{"input": ..., "idempotency_key"?: ...}`: `wait` capped at 55 s.
-- `GET /jobs/{id}`, `/jobs/{id}/wait`, `/jobs/{id}/out/{file}`: only for jobs that same client submitted.
+- `GET /jobs/{id}`, `/jobs/{id}/wait`, `/jobs/{id}/out/{file}`: only for jobs that same client submitted. The proxy stamps
+  every submit with `meta.remote_client` (overwriting anything the caller sent) and reads a job back only when the desk's own
+  record carries the asking client's name, so ownership survives a proxy restart and Pi's jobs are never readable. A client's
+  `idempotency_key` is prefixed with its name, so one client cannot be handed another's job.
 
 Everything else (job listing, cancel, ack, batches, queue, status) is refused. A tool not on the allowlist answers 404, the same
 as one that does not exist. It is the desk's API unchanged, so a harness needs only: list `/tools`, read each contract, POST.
@@ -21,13 +24,16 @@ as one that does not exist. It is the desk's API unchanged, so a harness needs o
 ## Enable (on the core)
 
 ```sh
-sudo nano /etc/sbx/remote.json        # {"tools": ["bash","read","write","edit","glob","grep"], "clients": {}}
+sudo nano /etc/sbx/remote.json        # {"tools": ["bash-sbx","read-sbx","write-sbx","edit-sbx","glob-sbx","grep-sbx"], "clients": {}}
 sudo desk-remote add laptop           # prints the token once; only its sha256 is stored
+sudo desk-remote add ci --tools read-sbx,grep-sbx   # a client limited to part of the list
 sudo systemctl enable --now desk-remote
 echo '<client public key>' | sudo tee -a /home/sbxremote/.ssh/authorized_keys   # dir 700, file 600, owned by sbxremote
 ```
 
-`tools` starts empty, so nothing is reachable until you list some. Leave `fanout` (spends money) and `memq` off unless wanted.
+Tool names are the desk's (`GET /tools`), so the sandbox tools end in `-sbx`. `tools` is the ceiling for every client and starts
+empty, so nothing is reachable until you list some; a client added with `--tools` (`client_tools` in the file) gets only the
+overlap. Leave `fanout` (spends money) and `memq` off unless wanted.
 The file is re-read on every request: add, revoke and allowlist edits apply at once (`desk-remote revoke laptop`).
 
 ## Use (on the other machine)

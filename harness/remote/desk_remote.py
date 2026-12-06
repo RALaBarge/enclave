@@ -8,13 +8,14 @@ behind every call. What it adds is a bearer token per client (revocable on its o
 tool-calling harness needs, a job-ownership check, and one JSON log line per request on stdout (journald).
 
   desk_remote.py serve [--listen 127.0.0.1:8081] [--desk http://127.0.0.1:8080] [--config /etc/sbx/remote.json]
-  desk_remote.py add NAME        new client; prints its token once, stores only the sha256
+  desk_remote.py add NAME [--tools a,b]   new client; prints its token once, stores only the sha256; --tools narrows it
   desk_remote.py revoke NAME
   desk_remote.py list
 
 Config (JSON, re-read on every request, so add/revoke/allowlist edits need no restart):
-  {"tools": ["bash", "read", ...], "clients": {"name": "<sha256 hex of the token>"}}
-An empty or absent "tools" list allows nothing. Request bodies and results are NOT logged here (the desk's own job
+  {"tools": ["bash-sbx", ...], "clients": {"name": "<sha256 hex of the token>"}, "client_tools": {"name": ["bash-sbx"]}}
+"tools" is the ceiling for everyone; an empty or absent list allows nothing. A client listed in "client_tools" gets only
+the overlap of its own list and the ceiling; a client not listed there gets the whole ceiling. Request bodies and results are NOT logged here (the desk's own job
 record, shown in the console's Activity tab, holds those); the log has client, route, tool, job id, status, sizes, ms.
 """
 import argparse
@@ -40,14 +41,17 @@ MAX_WAIT_S = 55            # the desk's own cap on ?wait= / ?timeout=
 UPSTREAM_TIMEOUT = 70
 MAX_JOBS_TRACKED = 20000
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-JOB_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+JOB_RE = re.compile(r"^job-[A-Za-z0-9]{1,60}$")      # the desk's ids; keeps /jobs/wait-any (every client's jobs) out
 FILE_RE = re.compile(r"^[A-Za-z0-9_.\-/]{1,200}$")
 TOKEN_PREFIX = "dr_"
 
 _lock = threading.Lock()
-# job id -> client that submitted it. A client may read only its own jobs, so one harness cannot read what Pi or
-# another harness ran. Lost on restart: a job polled after a restart answers 404 and the caller resubmits.
+# job id -> client, a cache of ownership already confirmed. The record of truth is the desk's own job: every submit goes
+# in with meta.remote_client set by this proxy (any value the caller sent is overwritten), and a job is read back only
+# when the desk says it carries the asking client's name. So ownership survives a restart of this proxy, and a job Pi or
+# another client ran is 404 here.
 _jobs = OrderedDict()
+META_KEY = "remote_client"
 
 
 def log(**kw):
@@ -56,21 +60,34 @@ def log(**kw):
     sys.stdout.flush()
 
 
+def _names(v):
+    return [t for t in v if isinstance(t, str)] if isinstance(v, list) else []
+
+
 def load_config(path):
+    empty = {"tools": [], "clients": {}, "client_tools": {}}
     try:
         with open(path, encoding="utf-8") as f:
             doc = json.load(f)
     except (OSError, ValueError):
-        return {"tools": [], "clients": {}}
+        return empty
     if not isinstance(doc, dict):
-        return {"tools": [], "clients": {}}
-    tools = doc.get("tools")
-    clients = doc.get("clients")
+        return empty
+    clients, narrow = doc.get("clients"), doc.get("client_tools")
     return {
-        "tools": [t for t in tools if isinstance(t, str)] if isinstance(tools, list) else [],
+        "tools": _names(doc.get("tools")),
         "clients": {k: v for k, v in clients.items() if isinstance(k, str) and isinstance(v, str)}
         if isinstance(clients, dict) else {},
+        "client_tools": {k: _names(v) for k, v in narrow.items() if isinstance(k, str)}
+        if isinstance(narrow, dict) else {},
     }
+
+
+def allowed_tools(cfg, client):
+    """The ceiling, narrowed by the client's own list when it has one."""
+    ceiling = set(cfg["tools"])
+    own = cfg["client_tools"].get(client)
+    return ceiling if own is None else ceiling & set(own)
 
 
 def save_config(path, doc):
@@ -202,7 +219,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         parts = [urllib.parse.unquote(p) for p in url.path.strip("/").split("/")]
         query = urllib.parse.parse_qs(url.query)
-        allowed = set(cfg["tools"])
+        allowed = allowed_tools(cfg, client)
 
         if method == "GET" and parts == ["tools"]:
             status, ctype, data = self._upstream("GET", "/tools")
@@ -231,12 +248,16 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and len(parts) >= 2 and parts[0] == "jobs" and JOB_RE.match(parts[1]):
             job = parts[1]
             self._job = job
+            first = None
             with _lock:
-                owner = _jobs.get(job)
-            if owner != client:
-                return self._deny(404, "not_found")
+                known = _jobs.get(job) == client
+            if not known:
+                first = self._upstream("GET", "/jobs/" + job)
+                if not self._owned_by(first, client):
+                    return self._deny(404, "not_found")
+                self._remember(job, client)
             if len(parts) == 2:
-                return self._relay(*self._upstream("GET", "/jobs/" + job))
+                return self._relay(*(first or self._upstream("GET", "/jobs/" + job)))
             if parts[2:] == ["wait"]:
                 q = clamp_wait(query)
                 return self._relay(*self._upstream("GET", "/jobs/%s/wait%s" % (job, "?" + q if q else "")))
@@ -259,8 +280,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._deny(400, "bad_json")
         if not isinstance(doc, dict):
             return self._deny(400, "bad_json")
+        meta = doc.get("meta")
+        doc["meta"] = dict(meta) if isinstance(meta, dict) else {}
+        doc["meta"][META_KEY] = client            # the caller cannot choose its own owner
+        key = doc.get("idempotency_key")
+        if isinstance(key, str) and key:
+            doc["idempotency_key"] = client + ":" + key     # one client's key must not return another's job
         q = clamp_wait(query)
-        status, ctype, data = self._upstream("POST", "/tools/%s%s" % (name, "?" + q if q else ""), raw)
+        status, ctype, data = self._upstream("POST", "/tools/%s%s" % (name, "?" + q if q else ""),
+                                             json.dumps(doc).encode("utf-8"))
         if status in (200, 201, 202):
             try:
                 job = json.loads(data).get("id")
@@ -268,11 +296,26 @@ class Handler(BaseHTTPRequestHandler):
                 job = None
             if isinstance(job, str) and JOB_RE.match(job):
                 self._job = job
-                with _lock:
-                    _jobs[job] = client
-                    while len(_jobs) > MAX_JOBS_TRACKED:
-                        _jobs.popitem(last=False)
+                self._remember(job, client)
         return self._relay(status, ctype, data)
+
+    @staticmethod
+    def _owned_by(reply, client):
+        status, _ctype, data = reply
+        if status != 200:
+            return False
+        try:
+            meta = json.loads(data).get("meta")
+        except (ValueError, AttributeError):
+            return False
+        return isinstance(meta, dict) and meta.get(META_KEY) == client
+
+    @staticmethod
+    def _remember(job, client):
+        with _lock:
+            _jobs[job] = client
+            while len(_jobs) > MAX_JOBS_TRACKED:
+                _jobs.popitem(last=False)
 
     def _relay(self, status, ctype, data):
         if len(data) > MAX_RESPONSE:
@@ -281,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # -- admin commands -------------------------------------------------------------------------------------------
-def cmd_add(path, name):
+def cmd_add(path, name, tools=None):
     if not NAME_RE.match(name):
         sys.exit("client name: letters, digits, _ and - only")
     cfg = load_config(path)
@@ -289,6 +332,11 @@ def cmd_add(path, name):
         sys.exit("client %s exists; revoke it first to reissue" % name)
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
     cfg["clients"][name] = token_hash(token)
+    if tools is not None:
+        bad = [t for t in tools if not NAME_RE.match(t)]
+        if bad:
+            sys.exit("bad tool name: %s" % bad[0])
+        cfg["client_tools"][name] = sorted(set(tools))
     save_config(path, cfg)
     print(token)
     print("(shown once; only its sha256 is stored)", file=sys.stderr)
@@ -298,6 +346,7 @@ def cmd_revoke(path, name):
     cfg = load_config(path)
     if cfg["clients"].pop(name, None) is None:
         sys.exit("no client %s" % name)
+    cfg["client_tools"].pop(name, None)
     save_config(path, cfg)
 
 
@@ -308,18 +357,24 @@ def main(argv=None):
     s = sub.add_parser("serve")
     s.add_argument("--listen", default="127.0.0.1:8081")
     s.add_argument("--desk", default="http://127.0.0.1:8080")
-    sub.add_parser("add").add_argument("name")
+    add = sub.add_parser("add")
+    add.add_argument("name")
+    add.add_argument("--tools", help="comma-separated tools this client may use (within the config's ceiling)")
     sub.add_parser("revoke").add_argument("name")
     sub.add_parser("list")
     a = ap.parse_args(argv)
     if a.cmd == "add":
-        return cmd_add(a.config, a.name)
+        return cmd_add(a.config, a.name, a.tools.split(",") if a.tools else None)
     if a.cmd == "revoke":
         return cmd_revoke(a.config, a.name)
     if a.cmd == "list":
         cfg = load_config(a.config)
         print("tools:", ", ".join(cfg["tools"]) or "(none: nothing is allowed)")
-        print("clients:", ", ".join(sorted(cfg["clients"])) or "(none)")
+        for c in sorted(cfg["clients"]):
+            own = cfg["client_tools"].get(c)
+            print("client %s: %s" % (c, "all of the above" if own is None else ", ".join(own) or "(no tools)"))
+        if not cfg["clients"]:
+            print("clients: (none)")
         return
     host, _, port = a.listen.rpartition(":")
     if host not in ("127.0.0.1", "localhost", "::1"):

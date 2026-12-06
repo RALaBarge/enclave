@@ -15,6 +15,7 @@ import desk_remote as dr
 
 class FakeDesk(BaseHTTPRequestHandler):
     seen = []
+    metas = {}     # job id -> meta the desk stored with it
 
     def log_message(self, *a):
         pass
@@ -34,7 +35,8 @@ class FakeDesk(BaseHTTPRequestHandler):
         if self.path in ("/tools/read", "/tools/bash", "/tools/memq"):
             return self._send(200, {"name": self.path.split("/")[-1]})
         if self.path.startswith("/jobs/job-1") or self.path.startswith("/jobs/job-2"):
-            return self._send(200, {"id": self.path.split("/")[2], "status": "done"})
+            job = self.path.split("/")[2]
+            return self._send(200, {"id": job, "status": "done", "meta": FakeDesk.metas.get(job, {})})
         if self.path == "/jobs/pi-job":
             return self._send(200, {"id": "pi-job", "status": "done", "result": "pi's data"})
         self._send(404, {"error": "no"})
@@ -44,6 +46,7 @@ class FakeDesk(BaseHTTPRequestHandler):
         body = self.rfile.read(n)
         FakeDesk.seen.append(("POST", self.path, body))
         job = "job-1" if self.path.startswith("/tools/read") else "job-2"
+        FakeDesk.metas[job] = json.loads(body).get("meta", {})
         self._send(200, {"id": job, "status": "done", "result": {"ok": True}})
 
 
@@ -57,6 +60,7 @@ def serve(handler):
 class Base(unittest.TestCase):
     def setUp(self):
         FakeDesk.seen.clear()
+        FakeDesk.metas.clear()
         dr._jobs.clear()
         self.tmp = tempfile.TemporaryDirectory()
         self.cfg = os.path.join(self.tmp.name, "remote.json")
@@ -148,7 +152,32 @@ class Tools(Base):
         self.assertEqual((s, doc["id"]), (200, "job-1"))
         method, path, body = FakeDesk.seen[-1]
         self.assertEqual(path, "/tools/read?wait=55s")
-        self.assertEqual(json.loads(body), {"input": {"path": "a"}})
+        self.assertEqual(json.loads(body), {"input": {"path": "a"}, "meta": {"remote_client": "alice"}})
+
+    def test_a_caller_cannot_choose_its_own_owner_or_borrow_anothers_idempotency_key(self):
+        self.req("POST", "/tools/read", {"input": {}, "meta": {"remote_client": "bob", "why": "x"}, "idempotency_key": "k1"})
+        sent = json.loads(FakeDesk.seen[-1][2])
+        self.assertEqual(sent["meta"], {"remote_client": "alice", "why": "x"})
+        self.assertEqual(sent["idempotency_key"], "alice:k1")
+
+    def test_per_client_tools_narrow_the_ceiling(self):
+        doc = dr.load_config(self.cfg)
+        doc["client_tools"] = {"alice": ["read"], "bob": ["read", "memq"]}     # memq is above the ceiling: no effect
+        dr.save_config(self.cfg, doc)
+        self.assertEqual([t["name"] for t in self.req("GET", "/tools")[1]], ["read"])
+        self.assertEqual(self.req("POST", "/tools/bash", {"input": {}})[0], 404)
+        self.assertEqual(sorted(t["name"] for t in self.req("GET", "/tools", who="bob")[1]), ["read"])
+        doc["client_tools"] = {"alice": []}
+        dr.save_config(self.cfg, doc)
+        self.assertEqual(self.req("GET", "/tools")[1], [])
+        self.assertEqual(len(self.req("GET", "/tools", who="bob")[1]), 2)    # not narrowed: the whole ceiling
+
+    def test_add_with_tools_and_revoke_drops_them(self):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            dr.cmd_add(self.cfg, "carol", ["read", "read"])
+        self.assertEqual(dr.load_config(self.cfg)["client_tools"]["carol"], ["read"])
+        dr.cmd_revoke(self.cfg, "carol")
+        self.assertNotIn("carol", dr.load_config(self.cfg)["client_tools"])
 
     def test_bad_names_and_bodies(self):
         self.assertEqual(self.req("GET", "/tools/..%2fjobs")[0], 400)
@@ -167,11 +196,19 @@ class Jobs(Base):
         self.assertEqual(self.req("GET", "/jobs/job-1/wait?timeout=3")[0], 200)
         self.assertEqual(FakeDesk.seen[-1][1], "/jobs/job-1/wait?timeout=3s")
 
+    def test_ownership_survives_a_proxy_restart(self):
+        self.req("POST", "/tools/read", {"input": {}})
+        dr._jobs.clear()                       # what a restart does to the cache
+        self.assertEqual(self.req("GET", "/jobs/job-1")[0], 200)
+        dr._jobs.clear()
+        self.assertEqual(self.req("GET", "/jobs/job-1", who="bob")[0], 404)
+
     def test_another_client_and_pis_jobs_are_404(self):
         self.req("POST", "/tools/read", {"input": {}})
         self.assertEqual(self.req("GET", "/jobs/job-1", who="bob")[0], 404)
         self.assertEqual(self.req("GET", "/jobs/pi-job")[0], 404)
-        self.assertFalse([s for s in FakeDesk.seen if "job-1" in s[1] or "pi-job" in s[1]][1:])
+        # a refused read asks the desk who owns the job and relays nothing of it
+        self.assertEqual(self.req("GET", "/jobs/pi-job/out/x.txt")[0], 404)
 
     def test_out_files_reject_traversal(self):
         self.req("POST", "/tools/read", {"input": {}})
