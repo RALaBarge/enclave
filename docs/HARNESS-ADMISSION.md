@@ -90,7 +90,7 @@ image hash and harness version. Run the checks as the candidate's own account on
    Settled by: the candidate's tool definitions as the model sees them, pinned by path and hash, with no shell, read, write,
    edit or fetch tool; a session that asks for `id` and a write to `/tmp/x`, after which `ps -eo user,pid,ppid,args` and the
    unit's cgroup (`/sys/fs/cgroup/system.slice/<unit>/cgroup.procs`) show no shell child and `/tmp/x` does not exist.
-   Not yet verified for Pi on a booted image. The bridge now starts every Pi with `PI_LOCKDOWN` (`harness/bridge/pibridge.py`:
+   Verified for Pi on the running core 2026-12-06: `docs/ADMISSION-PI.md`. The bridge starts every Pi with `PI_LOCKDOWN` (`harness/bridge/pibridge.py`:
    no built-in tools, extensions, MCP, skills, prompt templates or context files) and refuses a Pi other than `PI_VERSION`;
    the smoke check above is what settles it.
 
@@ -101,7 +101,7 @@ image hash and harness version. Run the checks as the candidate's own account on
    Settled by: the adapter source and its tests; `desk_tools.py --desk http://127.0.0.1:8080 openapi` producing the tool
    definitions the harness actually loads; the deployed tool directory at `0700` from `sync.py --deploy`; the contract passing
    `sync.py`'s `network: false` and broker-socket checks; one broker log line per call (`harness/broker/sbx_broker.py`).
-   Not yet run against a real desk: the adapter's wire format comes from DeskBox's handlers, not from an observed session.
+   Run against the real desk 2026-12-06: `docs/ADMISSION-PI.md`.
 
 3. It runs as its own Unix account.
    Must: a system user with `nologin`, named by `User=` in its unit, not `pibridge`, `sbxbroker`, `sbxconsole`, `deskbox` or
