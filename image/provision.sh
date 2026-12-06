@@ -326,6 +326,7 @@ install -d /etc/systemd/system/nftables.service.d
 install -m 644 "$ROOT/console/nftables-sbx-forward.conf" /etc/systemd/system/nftables.service.d/sbx-forward.conf
 systemctl daemon-reload
 
+install -m 755 "$HERE/sbx-treehash.py" /usr/local/sbin/sbx-treehash   # the manifest hash sbx-push-tools compares with the box's
 install -m 755 "$HERE/sbx-push-tools.sh" /usr/local/sbin/sbx-push-tools   # full mode: send /opt/sbx/tools to the box
 install -m 755 "$HERE/sbx-bootstrap-serve.sh" /usr/local/sbin/sbx-bootstrap-serve   # one-time: give a new sandbox box the install verb
 install -m 755 "$HERE/sbx-sync-models.py" /usr/local/sbin/sbx-sync-models   # OpenRouter models newer than Pi's list, into models.json

@@ -9,7 +9,8 @@ toollist.py that comes with it), sbx-run must compile, and every listed tool mus
 changed unless all of that checks out; the install itself (four renames) is not one transaction. So a change to sbx-run
 or to the tools.list format reaches the box with a normal push. sbx-channel is not in it: that stays a
 change made at the box's keyboard. The `work` tools' workspace, /var/lib/sbx-work, is made if missing.
-A tool's gate file (page, fetch: the browserbox gate's URL and token) is made 0640 root:sbx, readable only by jobs.
+The last line it prints is `sbx-install: manifest <sha256>` over what is now installed, which sbx-push-tools compares with
+the core's own copy. A tool's gate file (page, fetch: the browserbox gate's URL and token) is made 0640 root:sbx, readable only by jobs.
 sbx-run reads tools.list and binds the tool's directory per job, so the new set applies from the next job on, and a job
 already running keeps the files it bound."""
 import grp
@@ -28,6 +29,27 @@ NEW = SBX + "/tools.new"
 FILES = ("tools.list", "toollist.py", "sbx-run")      # top-level files the tar must carry, besides tools/
 WORK = "/var/lib/sbx-work"
 NAME_RE = re.compile(r"^([a-z0-9][a-z0-9-]{0,63})(?:\s|$)")      # toollist.TOOL_RE, as the first word of a line
+
+
+# --- tree manifest: keep byte-identical with image/sbx-treehash.py (image/test_treehash.py compares them) ---
+def tree_manifest(root):
+    """sha256 over the pushed set under root: tools.list, toollist.py, sbx-run and every regular file under tools/. Each
+    line is content hash, whether it is executable, and the relative path; ownership and other mode bits are left out
+    because the box changes some (a gate file is root:sbx 0640)."""
+    import hashlib
+    paths = [p for p in ("tools.list", "toollist.py", "sbx-run") if os.path.isfile(os.path.join(root, p))]
+    for d, _dirs, files in os.walk(os.path.join(root, "tools")):
+        for f in files:
+            full = os.path.join(d, f)
+            if os.path.isfile(full) and not os.path.islink(full):
+                paths.append(os.path.relpath(full, root))
+    lines = []
+    for rel in sorted(paths):
+        with open(os.path.join(root, rel), "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        lines.append("%s %s %s\n" % (digest, "x" if os.stat(os.path.join(root, rel)).st_mode & 0o111 else "-", rel))
+    return hashlib.sha256("".join(lines).encode()).hexdigest()
+# --- end tree manifest ---
 
 
 def names(path):
@@ -101,3 +123,4 @@ os.chmod(NEW + "/sbx-run", 0o755)
 os.replace(NEW + "/sbx-run", SBX + "/sbx-run")
 shutil.rmtree(NEW)
 print("sbx-install: %d tools: %s" % (len(listed), " ".join(sorted(listed))))
+print("sbx-install: manifest %s" % tree_manifest(SBX))
