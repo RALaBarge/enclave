@@ -320,6 +320,9 @@ class Handler(BaseHTTPRequestHandler):
         return spec
 
     def _submit(self, name, query, client):
+        # A page in your browser can send text/plain cross-origin without a preflight; JSON it cannot.
+        if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+            return self._deny(415, "json_only")
         n = int(self.headers.get("Content-Length") or 0)
         if n <= 0 or n > MAX_REQUEST:
             return self._deny(413 if n > MAX_REQUEST else 400, "bad_size")

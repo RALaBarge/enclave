@@ -268,6 +268,16 @@ class Routes(Base):
             self.assertIn(s, (404, 405), (m, p))
         self.assertEqual(FakeDesk.seen, [])
 
+    def test_a_post_that_is_not_json_is_refused(self):
+        # text/plain is what a web page can send cross-origin with no preflight
+        c = http.client.HTTPConnection("127.0.0.1", self.proxy.server_port, timeout=5)
+        c.request("POST", "/tools/read", body=b'{"input":{}}', headers={"Content-Type": "text/plain"})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        self.assertEqual(r.status, 415)
+        self.assertEqual(FakeDesk.seen, [])
+
     def test_the_desk_down_is_a_502_not_a_traceback(self):
         self.desk.shutdown()
         self.desk.server_close()
