@@ -66,21 +66,20 @@ class Base(unittest.TestCase):
         FakeDesk.seen.clear()
         FakeDesk.metas.clear()
         dr._jobs.clear()
+        dr._openapi_cache.clear()
         self.tmp = tempfile.TemporaryDirectory()
         self.cfg = os.path.join(self.tmp.name, "remote.json")
-        self.tok = {}
-        for n in ("alice", "bob"):
-            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
-                dr.cmd_add(self.cfg, n)
-            self.tok[n] = out.getvalue().strip()
-        doc = dr.load_config(self.cfg)
-        doc["tools"] = ["read", "bash"]
-        dr.save_config(self.cfg, doc)
+        self.set_tools(["read", "bash"])
         self.desk = serve(FakeDesk)
+        self.as_peer = "127.0.0.1"
         H = type("H", (dr.Handler,), {"config_path": self.cfg, "desk": ("127.0.0.1", self.desk.server_port)})
         self.proxy = serve(H)
         self._stdout = contextlib.redirect_stdout(io.StringIO())
         self.logbuf = self._stdout.__enter__()
+
+    def set_tools(self, tools):
+        with open(self.cfg, "w") as f:
+            json.dump({"tools": tools}, f)
 
     def tearDown(self):
         self._stdout.__exit__(None, None, None)
@@ -89,12 +88,9 @@ class Base(unittest.TestCase):
             srv.server_close()
         self.tmp.cleanup()
 
-    def req(self, method, path, body=None, who="alice", token=None):
+    def req(self, method, path, body=None):
         c = http.client.HTTPConnection("127.0.0.1", self.proxy.server_port, timeout=5)
         h = {}
-        t = token if token is not None else self.tok.get(who)
-        if t:
-            h["Authorization"] = "Bearer " + t
         data = None
         if body is not None:
             data = json.dumps(body).encode()
@@ -109,28 +105,58 @@ class Base(unittest.TestCase):
             return r.status, raw
 
 
-class Auth(Base):
-    def test_no_token_wrong_token_and_wrong_scheme_are_401(self):
-        self.assertEqual(self.req("GET", "/tools", who=None)[0], 401)
-        self.assertEqual(self.req("GET", "/tools", token="dr_nope")[0], 401)
-        self.assertEqual(self.req("GET", "/tools", token="")[0], 401)
-        self.assertEqual(FakeDesk.seen, [])
+class Peers(Base):
+    def test_only_tailnet_and_loopback_peers_are_accepted(self):
+        for ok in ("100.64.0.1", "100.95.249.61", "100.127.255.254", "127.0.0.1"):
+            self.assertTrue(dr.tailnet_peer(ok), ok)
+        for bad in ("192.168.1.50", "10.77.0.2", "100.63.255.255", "100.128.0.1", "8.8.8.8", "not-an-ip", ""):
+            self.assertFalse(dr.tailnet_peer(bad), bad)
 
-    def test_revoke_takes_effect_without_a_restart(self):
-        self.assertEqual(self.req("GET", "/tools")[0], 200)
-        dr.cmd_revoke(self.cfg, "alice")
-        self.assertEqual(self.req("GET", "/tools")[0], 401)
-        self.assertEqual(self.req("GET", "/tools", who="bob")[0], 200)
+    def test_a_non_tailnet_peer_gets_403_and_never_reaches_the_desk(self):
+        lan = proxy_as(self, "192.168.1.50")
+        self.assertEqual(call(lan, "GET", "/tools")[0], 403)
+        self.assertEqual(call(lan, "POST", "/tools/read", {"input": {}})[0], 403)
+        self.assertEqual(call(proxy_as(self, "100.64.0.7"), "GET", "/tools")[0], 200)
+        self.assertEqual([x for x in FakeDesk.seen if x[1].startswith("/tools/read")], [])
 
-    def test_only_the_hash_is_stored(self):
-        with open(self.cfg) as f:
-            text = f.read()
-        self.assertNotIn(self.tok["alice"], text)
-        self.assertIn(dr.token_hash(self.tok["alice"]), text)
 
-    def test_missing_config_allows_nothing(self):
-        os.unlink(self.cfg)
-        self.assertEqual(self.req("GET", "/tools")[0], 401)
+class Listen(unittest.TestCase):
+    def test_listen_resolves_addresses_and_rejects_nonsense(self):
+        self.assertEqual(dr.listen_address("127.0.0.1:8081"), ("127.0.0.1", 8081))
+        self.assertEqual(dr.listen_address("lo:9"), ("127.0.0.1", 9))
+        for bad in ("8081", "tailscale0", "nosuchif0:80"):
+            with self.assertRaises(SystemExit):
+                dr.listen_address(bad)
+
+    def test_serve_refuses_a_lan_or_wildcard_address(self):
+        for spec in ("0.0.0.0:8081", "192.168.1.152:8081"):
+            with self.assertRaises(SystemExit):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    dr.main(["--listen", spec])
+
+
+def proxy_as(test, peer):
+    """A second proxy in front of the same stand-in desk whose callers appear to come from `peer`."""
+    class As(dr.Handler):
+        config_path = test.cfg
+        desk = ("127.0.0.1", test.desk.server_port)
+
+        def setup(self):
+            super().setup()
+            self.client_address = (peer, 1)
+    srv = serve(As)
+    test.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+    return srv
+
+
+def call(srv, method, path, body=None):
+    c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+    c.request(method, path, body=json.dumps(body).encode() if body is not None else None,
+              headers={"Content-Type": "application/json"} if body is not None else {})
+    r = c.getresponse()
+    raw = r.read()
+    c.close()
+    return r.status, json.loads(raw)
 
 
 class Tools(Base):
@@ -144,48 +170,34 @@ class Tools(Base):
         self.assertEqual(self.req("POST", "/tools/memq", {"input": {}})[0], 404)
         self.assertEqual(FakeDesk.seen, [])
 
-    def test_empty_allowlist_allows_nothing(self):
-        doc = dr.load_config(self.cfg)
-        doc["tools"] = []
-        dr.save_config(self.cfg, doc)
+    def test_empty_missing_or_broken_config_allows_nothing_and_edits_apply_at_once(self):
+        self.set_tools([])
         self.assertEqual(self.req("GET", "/tools")[1], [])
         self.assertEqual(self.req("POST", "/tools/read", {"input": {}})[0], 404)
+        os.unlink(self.cfg)
+        self.assertEqual(self.req("GET", "/tools")[1], [])
+        with open(self.cfg, "w") as f:
+            f.write("{not json")
+        self.assertEqual(self.req("GET", "/tools")[1], [])
+        self.set_tools(["read"])
+        self.assertEqual([t["name"] for t in self.req("GET", "/tools")[1]], ["read"])
 
-    def test_submit_passes_the_body_through_and_clamps_wait(self):
+    def test_submit_passes_the_body_through_stamps_the_caller_and_clamps_wait(self):
         s, doc = self.req("POST", "/tools/read?wait=9999s&evil=1", {"input": {"path": "a"}})
         self.assertEqual((s, doc["id"]), (200, "job-1"))
         method, path, body = FakeDesk.seen[-1]
         self.assertEqual(path, "/tools/read?wait=55s")
+        self.assertEqual(json.loads(body), {"input": {"path": "a"}, "meta": {"remote_client": "127.0.0.1"}})
         self.req("POST", "/tools/read", {"input": {}})
         self.assertEqual(FakeDesk.seen[-1][1], "/tools/read?wait=50s")      # no ?wait= holds the call by default
         self.req("POST", "/tools/read?wait=0", {"input": {}})
         self.assertEqual(FakeDesk.seen[-1][1], "/tools/read?wait=0s")
-        self.assertEqual(json.loads(body), {"input": {"path": "a"}, "meta": {"remote_client": "alice"}})
 
     def test_a_caller_cannot_choose_its_own_owner_or_borrow_anothers_idempotency_key(self):
-        self.req("POST", "/tools/read", {"input": {}, "meta": {"remote_client": "bob", "why": "x"}, "idempotency_key": "k1"})
+        self.req("POST", "/tools/read", {"input": {}, "meta": {"remote_client": "100.64.0.9", "why": "x"}, "idempotency_key": "k1"})
         sent = json.loads(FakeDesk.seen[-1][2])
-        self.assertEqual(sent["meta"], {"remote_client": "alice", "why": "x"})
-        self.assertEqual(sent["idempotency_key"], "alice:k1")
-
-    def test_per_client_tools_narrow_the_ceiling(self):
-        doc = dr.load_config(self.cfg)
-        doc["client_tools"] = {"alice": ["read"], "bob": ["read", "memq"]}     # memq is above the ceiling: no effect
-        dr.save_config(self.cfg, doc)
-        self.assertEqual([t["name"] for t in self.req("GET", "/tools")[1]], ["read"])
-        self.assertEqual(self.req("POST", "/tools/bash", {"input": {}})[0], 404)
-        self.assertEqual(sorted(t["name"] for t in self.req("GET", "/tools", who="bob")[1]), ["read"])
-        doc["client_tools"] = {"alice": []}
-        dr.save_config(self.cfg, doc)
-        self.assertEqual(self.req("GET", "/tools")[1], [])
-        self.assertEqual(len(self.req("GET", "/tools", who="bob")[1]), 2)    # not narrowed: the whole ceiling
-
-    def test_add_with_tools_and_revoke_drops_them(self):
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            dr.cmd_add(self.cfg, "carol", ["read", "read"])
-        self.assertEqual(dr.load_config(self.cfg)["client_tools"]["carol"], ["read"])
-        dr.cmd_revoke(self.cfg, "carol")
-        self.assertNotIn("carol", dr.load_config(self.cfg)["client_tools"])
+        self.assertEqual(sent["meta"], {"remote_client": "127.0.0.1", "why": "x"})
+        self.assertEqual(sent["idempotency_key"], "127.0.0.1:k1")
 
     def test_bad_names_and_bodies(self):
         self.assertEqual(self.req("GET", "/tools/..%2fjobs")[0], 400)
@@ -193,19 +205,21 @@ class Tools(Base):
         self.assertEqual(FakeDesk.seen, [])
 
     def test_oversize_body_is_refused(self):
-        s, _ = self.req("POST", "/tools/read", {"input": "x" * (dr.MAX_REQUEST + 10)})
-        self.assertEqual(s, 413)
+        # The proxy answers before reading the body, so the client may see 413 or lose the connection mid-send.
+        try:
+            s, _ = self.req("POST", "/tools/read", {"input": "x" * (dr.MAX_REQUEST + 10)})
+            self.assertEqual(s, 413)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        self.assertEqual(FakeDesk.seen, [])
 
 
 class OpenAPI(Base):
-    def setUp(self):
-        super().setUp()
-        dr._openapi_cache.clear()
-
-    def test_the_spec_covers_exactly_the_clients_tools_and_uses_the_contract_schemas(self):
+    def test_the_spec_covers_the_allowed_tools_and_uses_the_contract_schemas(self):
         s, spec = self.req("GET", "/openapi.json")
         self.assertEqual(s, 200)
         self.assertEqual(spec["openapi"], "3.0.3")
+        self.assertNotIn("security", spec)
         self.assertEqual(sorted(p for p in spec["paths"] if p.startswith("/tools/")), ["/tools/bash", "/tools/read"])
         self.assertIn("/jobs/{id}/wait", spec["paths"])
         op = spec["paths"]["/tools/read"]["post"]
@@ -214,7 +228,6 @@ class OpenAPI(Base):
         self.assertEqual(body["properties"]["input"]["required"], ["path"])
         done = op["responses"]["200"]["content"]["application/json"]["schema"]
         self.assertEqual(done["properties"]["result"]["properties"]["content"], {"type": "string"})
-        self.assertEqual(spec["security"], [{"bearer": []}])
         self.assertIn("Read a file.", op["description"])
 
     def test_contract_internals_do_not_reach_the_spec(self):
@@ -222,37 +235,22 @@ class OpenAPI(Base):
         for leak in ("deadbeef", "/run/x", "680000", "run_sha256"):
             self.assertNotIn(leak, text)
 
-    def test_the_spec_follows_the_clients_own_tool_list(self):
-        doc = dr.load_config(self.cfg)
-        doc["client_tools"] = {"alice": ["read"]}
-        dr.save_config(self.cfg, doc)
-        spec = self.req("GET", "/openapi.json")[1]
-        self.assertEqual([p for p in spec["paths"] if p.startswith("/tools/")], ["/tools/read"])
-
-    def test_the_spec_needs_a_token(self):
-        self.assertEqual(self.req("GET", "/openapi.json", who=None)[0], 401)
-
 
 class Jobs(Base):
-    def test_a_client_reads_its_own_job(self):
+    def test_a_caller_reads_its_own_job_even_after_a_restart(self):
         self.req("POST", "/tools/read", {"input": {}})
+        dr._jobs.clear()                       # what a restart does to the cache
         self.assertEqual(self.req("GET", "/jobs/job-1")[0], 200)
         self.assertEqual(self.req("GET", "/jobs/job-1/wait?timeout=3")[0], 200)
         self.assertEqual(FakeDesk.seen[-1][1], "/jobs/job-1/wait?timeout=3s")
 
-    def test_ownership_survives_a_proxy_restart(self):
+    def test_another_machine_and_pis_jobs_are_404(self):
         self.req("POST", "/tools/read", {"input": {}})
-        dr._jobs.clear()                       # what a restart does to the cache
-        self.assertEqual(self.req("GET", "/jobs/job-1")[0], 200)
-        dr._jobs.clear()
-        self.assertEqual(self.req("GET", "/jobs/job-1", who="bob")[0], 404)
-
-    def test_another_client_and_pis_jobs_are_404(self):
-        self.req("POST", "/tools/read", {"input": {}})
-        self.assertEqual(self.req("GET", "/jobs/job-1", who="bob")[0], 404)
+        other = proxy_as(self, "100.64.0.2")
+        self.assertEqual(call(other, "GET", "/jobs/job-1")[0], 404)
         self.assertEqual(self.req("GET", "/jobs/pi-job")[0], 404)
-        # a refused read asks the desk who owns the job and relays nothing of it
-        self.assertEqual(self.req("GET", "/jobs/pi-job/out/x.txt")[0], 404)
+        FakeDesk.metas["job-9"] = {}           # a job with no owner, such as Pi's
+        self.assertEqual(self.req("GET", "/jobs/job-9")[0], 404)
 
     def test_out_files_reject_traversal(self):
         self.req("POST", "/tools/read", {"input": {}})
@@ -280,68 +278,13 @@ class Routes(Base):
 
 
 class Audit(Base):
-    def test_one_line_per_request_without_bodies_or_tokens(self):
+    def test_one_line_per_request_naming_the_caller_without_bodies(self):
         self.req("POST", "/tools/read", {"input": {"secret": "hunter2"}})
-        self.req("GET", "/tools", who=None)
         lines = [json.loads(l) for l in self.logbuf.getvalue().splitlines()]
-        self.assertEqual(len(lines), 2)
-        first = lines[0]
-        self.assertEqual((first["client"], first["tool"], first["job"], first["status"]), ("alice", "read", "job-1", 200))
-        self.assertIsNone(lines[1]["client"])
-        text = self.logbuf.getvalue()
-        self.assertNotIn("hunter2", text)
-        self.assertNotIn(self.tok["alice"], text)
-
-
-class OpenListener(Base):
-    def setUp(self):
-        super().setUp()
-        H = type("O", (dr.Handler,), {"config_path": self.cfg, "desk": ("127.0.0.1", self.desk.server_port), "open_port": True})
-        self.open = serve(H)
-
-    def tearDown(self):
-        self.open.shutdown()
-        self.open.server_close()
-        super().tearDown()
-
-    def hit(self, method, path, body=None):
-        c = http.client.HTTPConnection("127.0.0.1", self.open.server_port, timeout=5)
-        c.request(method, path, body=json.dumps(body).encode() if body is not None else None,
-                  headers={"Content-Type": "application/json"} if body is not None else {})
-        r = c.getresponse()
-        raw = r.read()
-        c.close()
-        return r.status, json.loads(raw)
-
-    def test_closed_by_default(self):
-        self.assertEqual(self.hit("GET", "/tools")[0], 401)
-        self.assertEqual(FakeDesk.seen, [])
-
-    def test_open_serves_the_named_client_with_no_token_and_the_same_limits(self):
-        dr.cmd_open(self.cfg, "tunnel", ["read"])
-        s, doc = self.hit("GET", "/tools")
-        self.assertEqual((s, [t["name"] for t in doc]), (200, ["read"]))
-        self.assertEqual(self.hit("POST", "/tools/bash", {"input": {}})[0], 404)
-        self.assertEqual(self.hit("POST", "/tools/read", {"input": {}})[0], 200)
-        self.assertEqual(json.loads(FakeDesk.seen[-1][2])["meta"], {"remote_client": "tunnel"})
-        self.assertEqual(self.hit("GET", "/jobs/job-1")[0], 200)
-        self.assertEqual(self.req("GET", "/jobs/job-1", who="bob")[0], 404)       # a token client still cannot read it
-        self.assertEqual(self.hit("GET", "/jobs")[0], 404)
-
-    def test_close_and_the_log_names_the_client(self):
-        dr.cmd_open(self.cfg, "tunnel")
-        self.assertEqual(self.hit("GET", "/tools")[0], 200)
-        dr.cmd_close(self.cfg)
-        self.assertEqual(self.hit("GET", "/tools")[0], 401)
-        self.assertIn('"client":"tunnel"', self.logbuf.getvalue())
-
-    def test_the_token_port_ignores_open_client(self):
-        dr.cmd_open(self.cfg, "tunnel")
-        self.assertEqual(self.req("GET", "/tools", who=None)[0], 401)
-
-    def test_open_refuses_a_name_that_is_a_token_client(self):
-        with self.assertRaises(SystemExit):
-            dr.cmd_open(self.cfg, "alice")
+        self.assertEqual(len(lines), 1)
+        self.assertEqual((lines[0]["client"], lines[0]["tool"], lines[0]["job"], lines[0]["status"]),
+                         ("127.0.0.1", "read", "job-1", 200))
+        self.assertNotIn("hunter2", self.logbuf.getvalue())
 
 
 class Deployment(unittest.TestCase):
@@ -351,25 +294,13 @@ class Deployment(unittest.TestCase):
         with open(os.path.join(self.ROOT, *p), encoding="utf-8") as f:
             return f.read()
 
-    def test_sshd_lets_sbxremote_forward_to_8081_only(self):
-        text = self.read("image", "setup-core.sh")
-        block = text.split("Match User sbxremote", 1)[1].split("EOF", 1)[0]
-        self.assertIn("PermitOpen 127.0.0.1:8081 127.0.0.1:8082\n", block)
-        self.assertIn("ForceCommand /usr/sbin/nologin", block)
-        self.assertNotIn("PermitTTY yes", block)
-
-    def test_the_unit_is_unprivileged_loopback_and_not_enabled_by_provisioning(self):
+    def test_the_unit_is_unprivileged_listens_on_the_tailnet_and_is_not_enabled_by_provisioning(self):
         unit = self.read("harness", "systemd", "desk-remote.service")
-        self.assertIn("--listen 127.0.0.1:8081", unit)
-        self.assertIn("--open-listen 127.0.0.1:8082", unit)
+        self.assertIn("--listen tailscale0:8081", unit)
         self.assertIn("User=deskremote", unit)
+        self.assertIn("tailscaled.service", unit)
         self.assertNotIn("AF_NETLINK", unit)
         self.assertNotRegex(self.read("image", "provision.sh"), r"enable[^\n]*desk-remote")
-
-    def test_serve_refuses_a_non_loopback_listen(self):
-        with self.assertRaises(SystemExit):
-            with contextlib.redirect_stderr(io.StringIO()):
-                dr.main(["serve", "--listen", "0.0.0.0:8081"])
 
 
 if __name__ == "__main__":

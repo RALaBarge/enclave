@@ -1,38 +1,28 @@
 #!/usr/bin/env python3
-"""desk-remote: let a harness on another machine use the desk's tools, with a log of every call.
+"""desk-remote: let a harness on another machine on the tailnet use the desk's tools, with a log of every call.
 
-A small authenticating proxy in front of the desk (agent-desk, 127.0.0.1:8080). Pi keeps talking to the desk directly; a
-remote harness reaches this instead, over an SSH tunnel (account sbxremote, see image/setup-core.sh). It does not protect
-anything the desk does not already protect: the contract check, the broker, the sandbox and the firewall all still sit
-behind every call. What it adds is a bearer token per client (revocable on its own), a tool allowlist, only the routes a
-tool-calling harness needs, a job-ownership check, and one JSON log line per request on stdout (journald).
+A small proxy in front of the desk (agent-desk, 127.0.0.1:8080). Pi keeps talking to the desk directly. This listens on the
+core's tailscale0 address, so reaching it takes membership of the tailnet, and a request is accepted only from a tailnet address
+(100.64.0.0/10; Tailscale ties each one to a machine's key). There is no token and no per-client list: restrict who on the tailnet
+with Tailscale's own ACLs. What it adds is a tool allowlist, only the routes a tool-calling client needs, a job-ownership check,
+an OpenAPI document for clients that import one, and one JSON log line per request on stdout (journald).
 
-  desk_remote.py serve [--listen 127.0.0.1:8081] [--desk http://127.0.0.1:8080] [--config /etc/sbx/remote.json]
-  desk_remote.py open NAME [--tools a,b]   serve the --open-listen port as client NAME with no token (for clients that cannot send one)
-  desk_remote.py close                      stop serving it
-  desk_remote.py add NAME [--tools a,b]   new client; prints its token once, stores only the sha256; --tools narrows it
-  desk_remote.py revoke NAME
-  desk_remote.py list
+  desk_remote.py [--listen tailscale0:8081] [--desk http://127.0.0.1:8080] [--config /etc/sbx/remote.json]
 
-Config (JSON, re-read on every request, so add/revoke/allowlist edits need no restart):
-  {"tools": ["bash-sbx", ...], "clients": {"name": "<sha256 hex of the token>"}, "client_tools": {"name": ["bash-sbx"]}}
-"tools" is the ceiling for everyone; an empty or absent list allows nothing. A client listed in "client_tools" gets only
-the overlap of its own list and the ceiling; a client not listed there gets the whole ceiling.
-"open_client": "NAME" makes the --open-listen port (loopback, for an SSH forward) answer every request as NAME with no token. It
-is no weaker than the desk's own unauthenticated 127.0.0.1:8080, which every process on the core can already reach, and it is
-narrower: the allowlist, the audit line and job ownership all apply. Absent, that port answers 401. Request bodies and results are NOT logged here (the desk's own job
-record, shown in the console's Activity tab, holds those); the log has client, route, tool, job id, status, sizes, ms.
+Config (JSON, re-read on every request): {"tools": ["bash-sbx", "read-sbx", ...]}. An empty or absent list allows nothing.
+A caller is named by its tailnet address in the log and in each job's meta.remote_client; it can read back only its own jobs.
+Request bodies and results are NOT logged here (the desk's job record, in the console's Activity tab, holds those).
 """
 import argparse
-import hashlib
-import hmac
+import fcntl
+import ipaddress
 import http.client
 import json
 import os
 import re
-import secrets
+import socket
+import struct
 import sys
-import tempfile
 import threading
 import time
 import urllib.parse
@@ -48,7 +38,7 @@ MAX_JOBS_TRACKED = 20000
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 JOB_RE = re.compile(r"^job-[A-Za-z0-9]{1,60}$")      # the desk's ids; keeps /jobs/wait-any (every client's jobs) out
 FILE_RE = re.compile(r"^[A-Za-z0-9_.\-/]{1,200}$")
-TOKEN_PREFIX = "dr_"
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
 
 DEFAULT_WAIT = "50s"       # a POST without ?wait= holds the connection this long, so most calls come back finished
 OPENAPI_TTL_S = 15
@@ -68,74 +58,41 @@ def log(**kw):
     sys.stdout.flush()
 
 
-def _names(v):
-    return [t for t in v if isinstance(t, str)] if isinstance(v, list) else []
-
-
-def load_config(path):
-    empty = {"tools": [], "clients": {}, "client_tools": {}, "open_client": None}
+def load_tools(path):
+    """The allowlisted tool names; a missing or bad file allows nothing."""
     try:
         with open(path, encoding="utf-8") as f:
-            doc = json.load(f)
-    except (OSError, ValueError):
-        return empty
-    if not isinstance(doc, dict):
-        return empty
-    clients, narrow = doc.get("clients"), doc.get("client_tools")
-    oc = doc.get("open_client")
-    return {
-        "open_client": oc if isinstance(oc, str) and NAME_RE.match(oc) else None,
-        "tools": _names(doc.get("tools")),
-        "clients": {k: v for k, v in clients.items() if isinstance(k, str) and isinstance(v, str)}
-        if isinstance(clients, dict) else {},
-        "client_tools": {k: _names(v) for k, v in narrow.items() if isinstance(k, str)}
-        if isinstance(narrow, dict) else {},
-    }
+            tools = json.load(f).get("tools")
+    except (OSError, ValueError, AttributeError):
+        return set()
+    return {t for t in tools if isinstance(t, str)} if isinstance(tools, list) else set()
 
 
-def allowed_tools(cfg, client):
-    """The ceiling, narrowed by the client's own list when it has one."""
-    ceiling = set(cfg["tools"])
-    own = cfg["client_tools"].get(client)
-    return ceiling if own is None else ceiling & set(own)
-
-
-def save_config(path, doc):
-    d = os.path.dirname(path) or "."
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".remote.")
+def tailnet_peer(addr):
+    """A peer is acceptable if it is a tailnet address, or the core itself (loopback)."""
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(doc, f, indent=2, sort_keys=True)
-            f.write("\n")
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    return ip in TAILNET or ip.is_loopback
+
+
+def listen_address(spec):
+    """HOST:PORT where HOST is an IPv4 address or an interface name (resolved to its IPv4 address)."""
+    host, _, port = spec.rpartition(":")
+    if not host or not port.isdigit():
+        sys.exit("--listen wants HOST:PORT, HOST an address or an interface such as tailscale0")
+    try:
+        ipaddress.IPv4Address(host)
+        return host, int(port)
+    except ValueError:
+        pass
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         try:
-            st = os.stat(path)
-            os.chmod(tmp, st.st_mode & 0o777)
-            os.chown(tmp, st.st_uid, st.st_gid)
-        except (OSError, AttributeError):
-            os.chmod(tmp, 0o640)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
+            packed = fcntl.ioctl(sock.fileno(), 0x8915, struct.pack("256s", host.encode()[:15]))   # SIOCGIFADDR
         except OSError:
-            pass
-        raise
-
-
-def token_hash(token):
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
-
-def authenticate(cfg, header):
-    """Client name for an Authorization header, else None. Compares every stored hash, so timing does not say which."""
-    if not header or not header.startswith("Bearer "):
-        return None
-    given = token_hash(header[7:].strip())
-    found = None
-    for name, stored in cfg["clients"].items():
-        if hmac.compare_digest(given, stored):
-            found = name
-    return found
+            sys.exit("no address on interface %s" % host)
+    return socket.inet_ntoa(packed[20:24]), int(port)
 
 
 def job_schema(result):
@@ -176,7 +133,7 @@ def build_openapi(contracts):
                     "idempotency_key": {"type": "string", "description": "Repeating a key returns the first job instead of running again."}}}}}},
             "responses": {"200": {"description": "The job, finished", "content": {"application/json": {"schema": job_schema(out)}}},
                           "202": {"description": "The job is still queued or running", "content": {"application/json": {"schema": job_schema(None)}}},
-                          "400": err, "401": err, "404": err}}}
+                          "400": err, "404": err}}}
     job_id = {"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}
     paths["/jobs/{id}"] = {"get": {"operationId": "get_job", "tags": ["jobs"], "summary": "A job's current state",
                                    "parameters": [job_id], "responses": {
@@ -192,8 +149,7 @@ def build_openapi(contracts):
             "info": {"title": "Enclave desk tools", "version": "1",
                      "description": "The desk's tools for this client. Each call is checked against the tool's contract on the way in and out, and runs in the sandbox."},
             "servers": [{"url": "/"}],
-            "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}},
-            "security": [{"bearer": []}], "paths": paths}
+            "paths": paths}
 
 
 def clamp_wait(query, default=None):
@@ -217,7 +173,6 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     config_path = DEFAULT_CONFIG
     desk = ("127.0.0.1", 8080)
-    open_port = False          # the tokenless listener: its identity is the config's open_client
 
     def log_message(self, *a):
         pass
@@ -256,14 +211,10 @@ class Handler(BaseHTTPRequestHandler):
         self._tool = self._job = None
         client = None
         try:
-            cfg = load_config(self.config_path)
-            if self.open_port:
-                client = cfg["open_client"]
-            else:
-                client = authenticate(cfg, self.headers.get("Authorization"))
-            if client is None:
-                return self._deny(401, "unauthorized")
-            self._route(method, cfg, client)
+            client = self.client_address[0]
+            if not tailnet_peer(client):
+                return self._deny(403, "not_on_the_tailnet")
+            self._route(method, client)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as e:  # never leak internals to the caller
@@ -289,11 +240,11 @@ class Handler(BaseHTTPRequestHandler):
     do_PUT = do_PATCH = do_DELETE
 
     # -- routes -----------------------------------------------------------------------------------------------
-    def _route(self, method, cfg, client):
+    def _route(self, method, client):
         url = urllib.parse.urlsplit(self.path)
         parts = [urllib.parse.unquote(p) for p in url.path.strip("/").split("/")]
         query = urllib.parse.parse_qs(url.query)
-        allowed = allowed_tools(cfg, client)
+        allowed = load_tools(self.config_path)
 
         if method == "GET" and parts == ["openapi.json"]:
             return self._send(200, self._openapi(allowed))
@@ -424,104 +375,21 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # -- admin commands -------------------------------------------------------------------------------------------
-def cmd_add(path, name, tools=None):
-    if not NAME_RE.match(name):
-        sys.exit("client name: letters, digits, _ and - only")
-    cfg = load_config(path)
-    if name in cfg["clients"]:
-        sys.exit("client %s exists; revoke it first to reissue" % name)
-    token = TOKEN_PREFIX + secrets.token_urlsafe(32)
-    cfg["clients"][name] = token_hash(token)
-    if tools is not None:
-        bad = [t for t in tools if not NAME_RE.match(t)]
-        if bad:
-            sys.exit("bad tool name: %s" % bad[0])
-        cfg["client_tools"][name] = sorted(set(tools))
-    save_config(path, cfg)
-    print(token)
-    print("(shown once; only its sha256 is stored)", file=sys.stderr)
-
-
-def cmd_open(path, name, tools=None):
-    if not NAME_RE.match(name):
-        sys.exit("client name: letters, digits, _ and - only")
-    cfg = load_config(path)
-    if name in cfg["clients"]:
-        sys.exit("%s is a token client; pick another name for the tokenless one" % name)
-    cfg["open_client"] = name
-    if tools is not None:
-        cfg["client_tools"][name] = sorted(set(tools))
-    save_config(path, cfg)
-
-
-def cmd_close(path):
-    cfg = load_config(path)
-    name, cfg["open_client"] = cfg["open_client"], None
-    if name:
-        cfg["client_tools"].pop(name, None)
-    save_config(path, cfg)
-
-
-def cmd_revoke(path, name):
-    cfg = load_config(path)
-    if cfg["clients"].pop(name, None) is None:
-        sys.exit("no client %s" % name)
-    cfg["client_tools"].pop(name, None)
-    save_config(path, cfg)
-
-
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--listen", default="tailscale0:8081")
+    ap.add_argument("--desk", default="http://127.0.0.1:8080")
     ap.add_argument("--config", default=os.environ.get("DESK_REMOTE_CONFIG", DEFAULT_CONFIG))
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("serve")
-    s.add_argument("--listen", default="127.0.0.1:8081")
-    s.add_argument("--desk", default="http://127.0.0.1:8080")
-    s.add_argument("--open-listen", help="a second loopback port that serves the config's open_client with no token")
-    add = sub.add_parser("add")
-    add.add_argument("name")
-    add.add_argument("--tools", help="comma-separated tools this client may use (within the config's ceiling)")
-    sub.add_parser("revoke").add_argument("name")
-    op = sub.add_parser("open")
-    op.add_argument("name")
-    op.add_argument("--tools")
-    sub.add_parser("close")
-    sub.add_parser("list")
     a = ap.parse_args(argv)
-    if a.cmd == "add":
-        return cmd_add(a.config, a.name, a.tools.split(",") if a.tools else None)
-    if a.cmd == "revoke":
-        return cmd_revoke(a.config, a.name)
-    if a.cmd == "open":
-        return cmd_open(a.config, a.name, a.tools.split(",") if a.tools else None)
-    if a.cmd == "close":
-        return cmd_close(a.config)
-    if a.cmd == "list":
-        cfg = load_config(a.config)
-        print("tools:", ", ".join(cfg["tools"]) or "(none: nothing is allowed)")
-        print("open (tokenless) client:", cfg["open_client"] or "(none)")
-        for c in sorted(cfg["clients"]):
-            own = cfg["client_tools"].get(c)
-            print("client %s: %s" % (c, "all of the above" if own is None else ", ".join(own) or "(no tools)"))
-        if not cfg["clients"]:
-            print("clients: (none)")
-        return
-    host, _, port = a.listen.rpartition(":")
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        sys.exit("desk-remote listens on loopback only; the way in is the SSH tunnel")
+    host, port = listen_address(a.listen)
+    if not (ipaddress.ip_address(host) in TAILNET or ipaddress.ip_address(host).is_loopback):
+        sys.exit("desk-remote listens on the tailnet (or loopback) only, not %s" % host)
     u = urllib.parse.urlsplit(a.desk)
     Handler.config_path = a.config
     Handler.desk = (u.hostname, u.port or 80)
-    if a.open_listen:
-        ohost, _, oport = a.open_listen.rpartition(":")
-        if ohost not in ("127.0.0.1", "localhost", "::1"):
-            sys.exit("the open listener is loopback only")
-        osrv = ThreadingHTTPServer((ohost, int(oport)), type("OpenHandler", (Handler,), {"open_port": True}))
-        osrv.daemon_threads = True
-        threading.Thread(target=osrv.serve_forever, daemon=True).start()
-    srv = ThreadingHTTPServer((host, int(port)), Handler)
+    srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True
-    log(level="info", msg="listening", listen=a.listen, open_listen=a.open_listen, desk=a.desk, config=a.config)
+    log(level="info", msg="listening", listen="%s:%d" % (host, port), desk=a.desk, config=a.config)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

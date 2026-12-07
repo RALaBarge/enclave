@@ -60,14 +60,16 @@ check_listeners() {
     case "$local_addr:$proc" in *%tailscale0:*:*'"tailscaled"'*) continue;; esac
     addr=${local_addr%:*}      # strip :port (the last colon)
     addr=${addr#[}; addr=${addr%]}
-    case "$addr" in
-      127.*|::1) ;;
+    case "$addr:${local_addr##*:}" in
+      127.*|::1:*) ;;
+      # desk-remote: the one listener allowed off loopback, on the tailnet address and nowhere else (docs/REMOTE.md).
+      100.6[4-9].*:8081|100.[7-9][0-9].*:8081|100.1[01][0-9].*:8081|100.12[0-7].*:8081) ;;
       *) offenders="$offenders $local_addr" ;;
     esac
   done < <(ss -ltnpH | awk '{print $4, $6}')
   if [ "$count" -eq 0 ]; then fail listeners "ss reported no TCP listeners (unexpected)"
   elif [ -n "$offenders" ]; then fail listeners "non-loopback listeners:$offenders"
-  else pass listeners "$count TCP listeners, all loopback"; fi
+  else pass listeners "$count TCP listeners, all loopback (desk-remote on the tailnet address only)"; fi
 
   # The broker is a unix socket now. Its mode and group are the access control,
   # and the old TCP port must be closed: a broker still listening on :8099 is
@@ -208,23 +210,23 @@ assert not e.get("root"), "running as root"
   fi
 }
 
-# desk-remote is optional and installed off. When it runs: no token, a wrong token and a wrong scheme are all 401, the
-# config is unreadable to others, and sshd confines sbxremote to the one tunnel. Nothing here sends a tool call.
+# desk-remote is optional and installed off. When it runs: it listens on exactly one tailnet address (100.64.0.0/10), its
+# config is unreadable to others, and it answers. Nothing here sends a tool call.
 check_desk_remote() {
   if ! systemctl is-active --quiet desk-remote; then skip desk-remote "not enabled (docs/REMOTE.md)"; return; fi
-  local R=http://127.0.0.1:8081 code bad="" mode
-  for h in "" "Authorization: Bearer dr_wrong" "Authorization: Basic Zm9vOmJhcg=="; do
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 ${h:+-H "$h"} "$R/tools")
-    [ "$code" = 401 ] || bad="$bad [${h:-no auth}: $code]"
-  done
-  [ -z "$bad" ] || { fail desk-remote "unauthenticated request not refused:$bad"; return; }
+  local addrs mode
+  addrs=$(ss -ltnH 'sport = :8081' | awk '{print $4}')
+  case "$addrs" in
+    100.*:8081) ;;
+    *) fail desk-remote "listening on '${addrs:-nothing}', want one tailnet address (100.64.0.0/10)"; return ;;
+  esac
+  [ "$(printf '%s\n' "$addrs" | wc -l)" = 1 ] || { fail desk-remote "more than one listener on 8081: $addrs"; return; }
   mode=$(stat -c %a /etc/sbx/remote.json 2>/dev/null)
   case "$mode" in *[0-7]0|"") ;; *) fail desk-remote "/etc/sbx/remote.json mode $mode is readable by others"; return ;; esac
-  if sshd -T -C user=sbxremote,host=localhost,addr=127.0.0.1 2>/dev/null | grep -qx 'permitopen 127.0.0.1:8081 127.0.0.1:8082'; then
-    pass desk-remote "401 without a valid token; sbxremote may forward to 8081 and 8082 only"
-  else
-    fail desk-remote "sshd does not confine sbxremote to 127.0.0.1:8081 and :8082"
+  if ! curl -fsS --max-time 5 "http://${addrs}/tools" >/dev/null 2>&1; then
+    fail desk-remote "GET /tools on $addrs failed"; return
   fi
+  pass desk-remote "listening on $addrs only; /tools answers; config not readable by others"
 }
 
 # greet the whole way round, from the side an agent sees it: desk -> stub
