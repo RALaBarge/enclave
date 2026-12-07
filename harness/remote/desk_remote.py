@@ -45,7 +45,10 @@ JOB_RE = re.compile(r"^job-[A-Za-z0-9]{1,60}$")      # the desk's ids; keeps /jo
 FILE_RE = re.compile(r"^[A-Za-z0-9_.\-/]{1,200}$")
 TOKEN_PREFIX = "dr_"
 
+DEFAULT_WAIT = "50s"       # a POST without ?wait= holds the connection this long, so most calls come back finished
+OPENAPI_TTL_S = 15
 _lock = threading.Lock()
+_openapi_cache = {}
 # job id -> client, a cache of ownership already confirmed. The record of truth is the desk's own job: every submit goes
 # in with meta.remote_client set by this proxy (any value the caller sent is overwritten), and a job is read back only
 # when the desk says it carries the asking client's name. So ownership survives a restart of this proxy, and a job Pi or
@@ -128,9 +131,69 @@ def authenticate(cfg, header):
     return found
 
 
-def clamp_wait(query):
+def job_schema(result):
+    """The desk's job record; `result` is the tool's output schema when the contract gives one."""
+    return {"type": "object", "properties": {
+        "id": {"type": "string"},
+        "tool": {"type": "string"},
+        "status": {"type": "string", "enum": ["queued", "running", "done", "failed", "cancelled"],
+                   "description": "done: result holds the output. queued or running: poll GET /jobs/{id}/wait."},
+        "result": result or {},
+        "error": {"type": "string"},
+        "created": {"type": "string"}, "started": {"type": "string"}, "finished": {"type": "string"}}}
+
+
+def build_openapi(contracts):
+    """OpenAPI 3.0 for the tools in `contracts` (name -> the desk's contract). One POST per tool, generated from the contract's
+    own input and output schemas, plus the job routes a slow call needs. Nothing about the contract's integrity pins,
+    sandbox binds or timeouts is carried over."""
+    err = {"description": "An error", "content": {"application/json": {"schema": {
+        "type": "object", "properties": {"error": {"type": "string"}, "violations": {"type": "array", "items": {"type": "string"}}}}}}}
+    wait_param = {"name": "wait", "in": "query", "required": False, "schema": {"type": "integer", "minimum": 0,
+                  "maximum": MAX_WAIT_S, "default": int(DEFAULT_WAIT[:-1])},
+                  "description": "Seconds to hold the connection for the result. 0 returns at once with status queued."}
+    paths = {}
+    for name in sorted(contracts):
+        c = contracts[name]
+        schema = c.get("input") if isinstance(c.get("input"), dict) else {"type": "object"}
+        out = ((c.get("output") or {}).get("schema")) if isinstance(c.get("output"), dict) else None
+        op_id = re.sub(r"[^A-Za-z0-9_]", "_", name)
+        paths["/tools/" + name] = {"post": {
+            "operationId": op_id, "tags": ["tools"], "summary": name,
+            "description": (c.get("summary") or "").strip() + "\n\nReturns the job. status \"done\" means result is the tool's "
+                           "output; \"queued\" or \"running\" means call GET /jobs/{id}/wait until it ends.",
+            "parameters": [wait_param],
+            "requestBody": {"required": True, "content": {"application/json": {"schema": {
+                "type": "object", "required": ["input"], "properties": {
+                    "input": schema,
+                    "idempotency_key": {"type": "string", "description": "Repeating a key returns the first job instead of running again."}}}}}},
+            "responses": {"200": {"description": "The job, finished", "content": {"application/json": {"schema": job_schema(out)}}},
+                          "202": {"description": "The job is still queued or running", "content": {"application/json": {"schema": job_schema(None)}}},
+                          "400": err, "401": err, "404": err}}}
+    job_id = {"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}
+    paths["/jobs/{id}"] = {"get": {"operationId": "get_job", "tags": ["jobs"], "summary": "A job's current state",
+                                   "parameters": [job_id], "responses": {
+                                       "200": {"description": "The job", "content": {"application/json": {"schema": job_schema(None)}}},
+                                       "404": err}}}
+    paths["/jobs/{id}/wait"] = {"get": {"operationId": "wait_job", "tags": ["jobs"],
+                                        "summary": "Hold until the job ends, up to timeout seconds",
+                                        "parameters": [job_id, {"name": "timeout", "in": "query", "required": False,
+                                                                "schema": {"type": "integer", "minimum": 1, "maximum": MAX_WAIT_S, "default": 25}}],
+                                        "responses": {"200": {"description": "The job, ended or not yet",
+                                                              "content": {"application/json": {"schema": job_schema(None)}}}, "404": err}}}
+    return {"openapi": "3.0.3",
+            "info": {"title": "Enclave desk tools", "version": "1",
+                     "description": "The desk's tools for this client. Each call is checked against the tool's contract on the way in and out, and runs in the sandbox."},
+            "servers": [{"url": "/"}],
+            "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}},
+            "security": [{"bearer": []}], "paths": paths}
+
+
+def clamp_wait(query, default=None):
     """Re-emit only wait/timeout, as a duration the desk accepts, capped. Everything else in the query is dropped."""
     out = []
+    if default and "wait" not in query and "timeout" not in query:
+        out.append(("wait", default))
     for key in ("wait", "timeout"):
         for raw in query.get(key, [])[:1]:
             m = re.fullmatch(r"(\d{1,4})(ms|s|m)?", raw)
@@ -221,6 +284,9 @@ class Handler(BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(url.query)
         allowed = allowed_tools(cfg, client)
 
+        if method == "GET" and parts == ["openapi.json"]:
+            return self._send(200, self._openapi(allowed))
+
         if method == "GET" and parts == ["tools"]:
             status, ctype, data = self._upstream("GET", "/tools")
             try:
@@ -268,6 +334,29 @@ class Handler(BaseHTTPRequestHandler):
                 return self._relay(*self._upstream("GET", "/jobs/%s/out/%s" % (job, urllib.parse.quote(rel))))
         return self._deny(404, "not_found")
 
+    def _openapi(self, allowed):
+        """The spec for exactly the tools this client may call, built from the desk's contracts (cached briefly)."""
+        key = tuple(sorted(allowed))
+        now = time.monotonic()
+        with _lock:
+            hit = _openapi_cache.get(key)
+        if hit and now - hit[0] < OPENAPI_TTL_S:
+            return hit[1]
+        contracts = {}
+        for name in key:
+            status, _ctype, data = self._upstream("GET", "/tools/" + name)
+            if status == 200:
+                try:
+                    c = json.loads(data)
+                except ValueError:
+                    continue
+                if isinstance(c, dict):
+                    contracts[name] = c
+        spec = build_openapi(contracts)
+        with _lock:
+            _openapi_cache[key] = (now, spec)
+        return spec
+
     def _submit(self, name, query, client):
         n = int(self.headers.get("Content-Length") or 0)
         if n <= 0 or n > MAX_REQUEST:
@@ -286,7 +375,7 @@ class Handler(BaseHTTPRequestHandler):
         key = doc.get("idempotency_key")
         if isinstance(key, str) and key:
             doc["idempotency_key"] = client + ":" + key     # one client's key must not return another's job
-        q = clamp_wait(query)
+        q = clamp_wait(query, DEFAULT_WAIT)
         status, ctype, data = self._upstream("POST", "/tools/%s%s" % (name, "?" + q if q else ""),
                                              json.dumps(doc).encode("utf-8"))
         if status in (200, 201, 202):

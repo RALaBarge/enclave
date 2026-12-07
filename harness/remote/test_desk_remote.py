@@ -33,7 +33,11 @@ class FakeDesk(BaseHTTPRequestHandler):
         if self.path == "/tools":
             return self._send(200, [{"name": "read"}, {"name": "bash"}, {"name": "memq"}])
         if self.path in ("/tools/read", "/tools/bash", "/tools/memq"):
-            return self._send(200, {"name": self.path.split("/")[-1]})
+            return self._send(200, {"name": self.path.split("/")[-1], "summary": "Read a file.",
+                                    "input": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}},
+                                    "output": {"schema": {"type": "object", "properties": {"content": {"type": "string"}}}},
+                                    "integrity": {"run_sha256": "deadbeef"}, "sandbox": {"bind": [{"src": "/run/x", "dst": "/y"}]},
+                                    "execution": {"timeout_ms": 680000}})
         if self.path.startswith("/jobs/job-1") or self.path.startswith("/jobs/job-2"):
             job = self.path.split("/")[2]
             return self._send(200, {"id": job, "status": "done", "meta": FakeDesk.metas.get(job, {})})
@@ -152,6 +156,10 @@ class Tools(Base):
         self.assertEqual((s, doc["id"]), (200, "job-1"))
         method, path, body = FakeDesk.seen[-1]
         self.assertEqual(path, "/tools/read?wait=55s")
+        self.req("POST", "/tools/read", {"input": {}})
+        self.assertEqual(FakeDesk.seen[-1][1], "/tools/read?wait=50s")      # no ?wait= holds the call by default
+        self.req("POST", "/tools/read?wait=0", {"input": {}})
+        self.assertEqual(FakeDesk.seen[-1][1], "/tools/read?wait=0s")
         self.assertEqual(json.loads(body), {"input": {"path": "a"}, "meta": {"remote_client": "alice"}})
 
     def test_a_caller_cannot_choose_its_own_owner_or_borrow_anothers_idempotency_key(self):
@@ -187,6 +195,42 @@ class Tools(Base):
     def test_oversize_body_is_refused(self):
         s, _ = self.req("POST", "/tools/read", {"input": "x" * (dr.MAX_REQUEST + 10)})
         self.assertEqual(s, 413)
+
+
+class OpenAPI(Base):
+    def setUp(self):
+        super().setUp()
+        dr._openapi_cache.clear()
+
+    def test_the_spec_covers_exactly_the_clients_tools_and_uses_the_contract_schemas(self):
+        s, spec = self.req("GET", "/openapi.json")
+        self.assertEqual(s, 200)
+        self.assertEqual(spec["openapi"], "3.0.3")
+        self.assertEqual(sorted(p for p in spec["paths"] if p.startswith("/tools/")), ["/tools/bash", "/tools/read"])
+        self.assertIn("/jobs/{id}/wait", spec["paths"])
+        op = spec["paths"]["/tools/read"]["post"]
+        body = op["requestBody"]["content"]["application/json"]["schema"]
+        self.assertEqual(body["required"], ["input"])
+        self.assertEqual(body["properties"]["input"]["required"], ["path"])
+        done = op["responses"]["200"]["content"]["application/json"]["schema"]
+        self.assertEqual(done["properties"]["result"]["properties"]["content"], {"type": "string"})
+        self.assertEqual(spec["security"], [{"bearer": []}])
+        self.assertIn("Read a file.", op["description"])
+
+    def test_contract_internals_do_not_reach_the_spec(self):
+        text = json.dumps(self.req("GET", "/openapi.json")[1])
+        for leak in ("deadbeef", "/run/x", "680000", "run_sha256"):
+            self.assertNotIn(leak, text)
+
+    def test_the_spec_follows_the_clients_own_tool_list(self):
+        doc = dr.load_config(self.cfg)
+        doc["client_tools"] = {"alice": ["read"]}
+        dr.save_config(self.cfg, doc)
+        spec = self.req("GET", "/openapi.json")[1]
+        self.assertEqual([p for p in spec["paths"] if p.startswith("/tools/")], ["/tools/read"])
+
+    def test_the_spec_needs_a_token(self):
+        self.assertEqual(self.req("GET", "/openapi.json", who=None)[0], 401)
 
 
 class Jobs(Base):

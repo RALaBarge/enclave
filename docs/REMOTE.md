@@ -18,6 +18,14 @@ desk directly. The proxy allows only:
   record carries the asking client's name, so ownership survives a proxy restart and Pi's jobs are never readable. A client's
   `idempotency_key` is prefixed with its name, so one client cannot be handed another's job.
 
+- `GET /openapi.json`: an OpenAPI 3.0 document for exactly the tools this client may call, generated from the desk's contracts (one
+  `POST /tools/{name}` per tool with its input and output schemas, plus the job routes). Contract internals (integrity pins, sandbox
+  binds, timeouts) are left out. Needs the bearer token like everything else.
+
+A `POST` with no `?wait=` holds the connection for 50 s, so most calls come back finished and a client that knows nothing about
+polling still works; pass `wait=0` to get the job back at once. Past the wait the answer is `202` with the job, and
+`GET /jobs/{id}/wait` finishes it.
+
 Everything else (job listing, cancel, ack, batches, queue, status) is refused. A tool not on the allowlist answers 404, the same
 as one that does not exist. It is the desk's API unchanged, so a harness needs only: list `/tools`, read each contract, POST.
 
@@ -48,6 +56,12 @@ curl -H "Authorization: Bearer dr_..." -H 'content-type: application/json' \
 A `202` or `queued`/`running` status means poll `/jobs/{id}/wait?timeout=45s` until it ends (see `harness/bridge/desk-extension.js`
 for the reference loop). Data goes in with the request and results come back the same way; any network a job uses is the sandbox's
 own, through the core's firewall as for Pi.
+
+## Pointing a client at it
+
+Any client that imports an OpenAPI spec or a tool server needs only the tunnel's base URL, the spec path and the token:
+base `http://localhost:8081`, spec `/openapi.json`, auth `Bearer dr_...`. No shim per client. A client that cannot import specs
+can still call the same two routes by hand (`GET /tools`, `POST /tools/{name}`).
 
 ## The log
 
