@@ -50,6 +50,16 @@ curl -H 'content-type: application/json' -d '{"input":{"name":"hi"}}' http://<co
 A client written for the desk's own `:8080` can be pointed at this one by changing its URL, or by forwarding a local port:
 `ssh`-free, with Tailscale only (for example `socat TCP-LISTEN:8080,fork TCP:<core>:8081`).
 
+## Use with a local model
+
+`llm_client.py` is a stdlib tool-calling loop for any OpenAI-compatible server (llama-server, started with `--jinja`). It reads the tools from `desk-remote`, lets the model call them, and prints the final answer. It ran Qwen against `write-sbx` and `read-sbx` end to end.
+
+```
+python llm_client.py --list
+python llm_client.py "write hello.txt with 'hi', then read it back"
+# --llm http://127.0.0.1:8080  --desk http://100.95.249.61:8081  --max-steps 12
+```
+
 ## The log
 
 `journalctl -u desk-remote -o cat` is one JSON line per request: `ts, client` (the caller's tailnet address), `method, path, tool,
