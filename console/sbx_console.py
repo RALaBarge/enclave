@@ -303,6 +303,9 @@ table inet sbxfw {{
     # to the tailnet generally, and nothing listens unless pi-bridge runs with
     # --peers (off by default, see image/SETUP.md).
     iifname "tailscale0" tcp dport 9761 accept comment "tailnet peers (pi-bridge)"
+    # desk-remote (docs/REMOTE.md) listens on the tailnet address only, port 8081, and allows no tool until
+    # /etc/sbx/remote.json lists some; the same interface scoping applies.
+    iifname "tailscale0" tcp dport 8081 accept comment "tailnet clients (desk-remote)"
     {(sb + 'icmp type echo-request accept') if ifs else '# no sandbox interface'}
     # Nothing else from the sandbox reaches the core. Without this, a management rule (matched on source address
     # only) would also accept a packet the sandbox sends with a spoofed source, or one from 10.77.0.2 itself when

@@ -93,6 +93,15 @@ class Firewall(unittest.TestCase):
         self.assertLess(text.index(m + ' limit rate 10/second log prefix "sbxfw-accept: "'), text.index(m + " accept"))
         self.assertIn('ip daddr { 1.1.1.1 } udp dport 53 limit rate 10/second log prefix "sbxfw-accept: "', text)
 
+    def test_tailnet_ports_are_accepted_on_tailscale0_only_and_before_the_drop(self):
+        text, _ = c.render_ruleset(c.validate_policy({"sbx_ifaces": ["eth1"]}), fake_resolve)
+        inp = text[text.index("chain input"):text.index("chain forward")]
+        for port in (9761, 8081):
+            rule = 'iifname "tailscale0" tcp dport %d accept' % port
+            self.assertIn(rule, inp)
+            self.assertLess(inp.index(rule), inp.index('log prefix "sbxfw-drop: " drop'))
+        self.assertNotIn('dport 8081 accept\n    iifname "eth1"', inp)
+
     # ---- profiles, block list, instant apply ------------------------------------------------------------
     def test_block_rules_come_first_and_win(self):
         p = c.validate_policy({"sbx_ifaces": ["eth1"], "dns": [], "profiles": {"session": {
