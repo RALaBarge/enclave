@@ -97,7 +97,7 @@ Match User sbxadmin
 # sbxremote: tunnel to desk-remote (8081) and nothing else; no tty, no command (docs/REMOTE.md).
 Match User sbxremote
     AllowTcpForwarding local
-    PermitOpen 127.0.0.1:8081
+    PermitOpen 127.0.0.1:8081 127.0.0.1:8082
     ForceCommand /usr/sbin/nologin
 EOF
 chmod 644 "$SSHD_SNIP"

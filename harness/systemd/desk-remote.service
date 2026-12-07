@@ -8,7 +8,7 @@ User=deskremote
 Group=deskremote
 # Reads its clients and tool allowlist from /etc/sbx/remote.json (root:deskremote 0640, re-read per request).
 # Each request is one JSON line on stdout, so `journalctl -u desk-remote` is the audit log. No bodies, no tokens.
-ExecStart=/usr/bin/python3 -B /opt/desk-remote/desk_remote.py serve --listen 127.0.0.1:8081 --desk http://127.0.0.1:8080
+ExecStart=/usr/bin/python3 -B /opt/desk-remote/desk_remote.py serve --listen 127.0.0.1:8081 --open-listen 127.0.0.1:8082 --desk http://127.0.0.1:8080
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=yes

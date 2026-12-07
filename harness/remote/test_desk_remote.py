@@ -293,6 +293,57 @@ class Audit(Base):
         self.assertNotIn(self.tok["alice"], text)
 
 
+class OpenListener(Base):
+    def setUp(self):
+        super().setUp()
+        H = type("O", (dr.Handler,), {"config_path": self.cfg, "desk": ("127.0.0.1", self.desk.server_port), "open_port": True})
+        self.open = serve(H)
+
+    def tearDown(self):
+        self.open.shutdown()
+        self.open.server_close()
+        super().tearDown()
+
+    def hit(self, method, path, body=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.open.server_port, timeout=5)
+        c.request(method, path, body=json.dumps(body).encode() if body is not None else None,
+                  headers={"Content-Type": "application/json"} if body is not None else {})
+        r = c.getresponse()
+        raw = r.read()
+        c.close()
+        return r.status, json.loads(raw)
+
+    def test_closed_by_default(self):
+        self.assertEqual(self.hit("GET", "/tools")[0], 401)
+        self.assertEqual(FakeDesk.seen, [])
+
+    def test_open_serves_the_named_client_with_no_token_and_the_same_limits(self):
+        dr.cmd_open(self.cfg, "tunnel", ["read"])
+        s, doc = self.hit("GET", "/tools")
+        self.assertEqual((s, [t["name"] for t in doc]), (200, ["read"]))
+        self.assertEqual(self.hit("POST", "/tools/bash", {"input": {}})[0], 404)
+        self.assertEqual(self.hit("POST", "/tools/read", {"input": {}})[0], 200)
+        self.assertEqual(json.loads(FakeDesk.seen[-1][2])["meta"], {"remote_client": "tunnel"})
+        self.assertEqual(self.hit("GET", "/jobs/job-1")[0], 200)
+        self.assertEqual(self.req("GET", "/jobs/job-1", who="bob")[0], 404)       # a token client still cannot read it
+        self.assertEqual(self.hit("GET", "/jobs")[0], 404)
+
+    def test_close_and_the_log_names_the_client(self):
+        dr.cmd_open(self.cfg, "tunnel")
+        self.assertEqual(self.hit("GET", "/tools")[0], 200)
+        dr.cmd_close(self.cfg)
+        self.assertEqual(self.hit("GET", "/tools")[0], 401)
+        self.assertIn('"client":"tunnel"', self.logbuf.getvalue())
+
+    def test_the_token_port_ignores_open_client(self):
+        dr.cmd_open(self.cfg, "tunnel")
+        self.assertEqual(self.req("GET", "/tools", who=None)[0], 401)
+
+    def test_open_refuses_a_name_that_is_a_token_client(self):
+        with self.assertRaises(SystemExit):
+            dr.cmd_open(self.cfg, "alice")
+
+
 class Deployment(unittest.TestCase):
     ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -303,13 +354,14 @@ class Deployment(unittest.TestCase):
     def test_sshd_lets_sbxremote_forward_to_8081_only(self):
         text = self.read("image", "setup-core.sh")
         block = text.split("Match User sbxremote", 1)[1].split("EOF", 1)[0]
-        self.assertIn("PermitOpen 127.0.0.1:8081\n", block)
+        self.assertIn("PermitOpen 127.0.0.1:8081 127.0.0.1:8082\n", block)
         self.assertIn("ForceCommand /usr/sbin/nologin", block)
         self.assertNotIn("PermitTTY yes", block)
 
     def test_the_unit_is_unprivileged_loopback_and_not_enabled_by_provisioning(self):
         unit = self.read("harness", "systemd", "desk-remote.service")
         self.assertIn("--listen 127.0.0.1:8081", unit)
+        self.assertIn("--open-listen 127.0.0.1:8082", unit)
         self.assertIn("User=deskremote", unit)
         self.assertNotIn("AF_NETLINK", unit)
         self.assertNotRegex(self.read("image", "provision.sh"), r"enable[^\n]*desk-remote")

@@ -220,10 +220,10 @@ check_desk_remote() {
   [ -z "$bad" ] || { fail desk-remote "unauthenticated request not refused:$bad"; return; }
   mode=$(stat -c %a /etc/sbx/remote.json 2>/dev/null)
   case "$mode" in *[0-7]0|"") ;; *) fail desk-remote "/etc/sbx/remote.json mode $mode is readable by others"; return ;; esac
-  if sshd -T -C user=sbxremote,host=localhost,addr=127.0.0.1 2>/dev/null | grep -qx 'permitopen 127.0.0.1:8081'; then
-    pass desk-remote "401 without a valid token; sbxremote may forward to 8081 only"
+  if sshd -T -C user=sbxremote,host=localhost,addr=127.0.0.1 2>/dev/null | grep -qx 'permitopen 127.0.0.1:8081 127.0.0.1:8082'; then
+    pass desk-remote "401 without a valid token; sbxremote may forward to 8081 and 8082 only"
   else
-    fail desk-remote "sshd does not confine sbxremote to 127.0.0.1:8081"
+    fail desk-remote "sshd does not confine sbxremote to 127.0.0.1:8081 and :8082"
   fi
 }
 

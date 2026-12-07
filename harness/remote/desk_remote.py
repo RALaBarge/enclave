@@ -8,6 +8,8 @@ behind every call. What it adds is a bearer token per client (revocable on its o
 tool-calling harness needs, a job-ownership check, and one JSON log line per request on stdout (journald).
 
   desk_remote.py serve [--listen 127.0.0.1:8081] [--desk http://127.0.0.1:8080] [--config /etc/sbx/remote.json]
+  desk_remote.py open NAME [--tools a,b]   serve the --open-listen port as client NAME with no token (for clients that cannot send one)
+  desk_remote.py close                      stop serving it
   desk_remote.py add NAME [--tools a,b]   new client; prints its token once, stores only the sha256; --tools narrows it
   desk_remote.py revoke NAME
   desk_remote.py list
@@ -15,7 +17,10 @@ tool-calling harness needs, a job-ownership check, and one JSON log line per req
 Config (JSON, re-read on every request, so add/revoke/allowlist edits need no restart):
   {"tools": ["bash-sbx", ...], "clients": {"name": "<sha256 hex of the token>"}, "client_tools": {"name": ["bash-sbx"]}}
 "tools" is the ceiling for everyone; an empty or absent list allows nothing. A client listed in "client_tools" gets only
-the overlap of its own list and the ceiling; a client not listed there gets the whole ceiling. Request bodies and results are NOT logged here (the desk's own job
+the overlap of its own list and the ceiling; a client not listed there gets the whole ceiling.
+"open_client": "NAME" makes the --open-listen port (loopback, for an SSH forward) answer every request as NAME with no token. It
+is no weaker than the desk's own unauthenticated 127.0.0.1:8080, which every process on the core can already reach, and it is
+narrower: the allowlist, the audit line and job ownership all apply. Absent, that port answers 401. Request bodies and results are NOT logged here (the desk's own job
 record, shown in the console's Activity tab, holds those); the log has client, route, tool, job id, status, sizes, ms.
 """
 import argparse
@@ -68,7 +73,7 @@ def _names(v):
 
 
 def load_config(path):
-    empty = {"tools": [], "clients": {}, "client_tools": {}}
+    empty = {"tools": [], "clients": {}, "client_tools": {}, "open_client": None}
     try:
         with open(path, encoding="utf-8") as f:
             doc = json.load(f)
@@ -77,7 +82,9 @@ def load_config(path):
     if not isinstance(doc, dict):
         return empty
     clients, narrow = doc.get("clients"), doc.get("client_tools")
+    oc = doc.get("open_client")
     return {
+        "open_client": oc if isinstance(oc, str) and NAME_RE.match(oc) else None,
         "tools": _names(doc.get("tools")),
         "clients": {k: v for k, v in clients.items() if isinstance(k, str) and isinstance(v, str)}
         if isinstance(clients, dict) else {},
@@ -210,6 +217,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     config_path = DEFAULT_CONFIG
     desk = ("127.0.0.1", 8080)
+    open_port = False          # the tokenless listener: its identity is the config's open_client
 
     def log_message(self, *a):
         pass
@@ -249,7 +257,10 @@ class Handler(BaseHTTPRequestHandler):
         client = None
         try:
             cfg = load_config(self.config_path)
-            client = authenticate(cfg, self.headers.get("Authorization"))
+            if self.open_port:
+                client = cfg["open_client"]
+            else:
+                client = authenticate(cfg, self.headers.get("Authorization"))
             if client is None:
                 return self._deny(401, "unauthorized")
             self._route(method, cfg, client)
@@ -431,6 +442,26 @@ def cmd_add(path, name, tools=None):
     print("(shown once; only its sha256 is stored)", file=sys.stderr)
 
 
+def cmd_open(path, name, tools=None):
+    if not NAME_RE.match(name):
+        sys.exit("client name: letters, digits, _ and - only")
+    cfg = load_config(path)
+    if name in cfg["clients"]:
+        sys.exit("%s is a token client; pick another name for the tokenless one" % name)
+    cfg["open_client"] = name
+    if tools is not None:
+        cfg["client_tools"][name] = sorted(set(tools))
+    save_config(path, cfg)
+
+
+def cmd_close(path):
+    cfg = load_config(path)
+    name, cfg["open_client"] = cfg["open_client"], None
+    if name:
+        cfg["client_tools"].pop(name, None)
+    save_config(path, cfg)
+
+
 def cmd_revoke(path, name):
     cfg = load_config(path)
     if cfg["clients"].pop(name, None) is None:
@@ -446,19 +477,29 @@ def main(argv=None):
     s = sub.add_parser("serve")
     s.add_argument("--listen", default="127.0.0.1:8081")
     s.add_argument("--desk", default="http://127.0.0.1:8080")
+    s.add_argument("--open-listen", help="a second loopback port that serves the config's open_client with no token")
     add = sub.add_parser("add")
     add.add_argument("name")
     add.add_argument("--tools", help="comma-separated tools this client may use (within the config's ceiling)")
     sub.add_parser("revoke").add_argument("name")
+    op = sub.add_parser("open")
+    op.add_argument("name")
+    op.add_argument("--tools")
+    sub.add_parser("close")
     sub.add_parser("list")
     a = ap.parse_args(argv)
     if a.cmd == "add":
         return cmd_add(a.config, a.name, a.tools.split(",") if a.tools else None)
     if a.cmd == "revoke":
         return cmd_revoke(a.config, a.name)
+    if a.cmd == "open":
+        return cmd_open(a.config, a.name, a.tools.split(",") if a.tools else None)
+    if a.cmd == "close":
+        return cmd_close(a.config)
     if a.cmd == "list":
         cfg = load_config(a.config)
         print("tools:", ", ".join(cfg["tools"]) or "(none: nothing is allowed)")
+        print("open (tokenless) client:", cfg["open_client"] or "(none)")
         for c in sorted(cfg["clients"]):
             own = cfg["client_tools"].get(c)
             print("client %s: %s" % (c, "all of the above" if own is None else ", ".join(own) or "(no tools)"))
@@ -471,9 +512,16 @@ def main(argv=None):
     u = urllib.parse.urlsplit(a.desk)
     Handler.config_path = a.config
     Handler.desk = (u.hostname, u.port or 80)
+    if a.open_listen:
+        ohost, _, oport = a.open_listen.rpartition(":")
+        if ohost not in ("127.0.0.1", "localhost", "::1"):
+            sys.exit("the open listener is loopback only")
+        osrv = ThreadingHTTPServer((ohost, int(oport)), type("OpenHandler", (Handler,), {"open_port": True}))
+        osrv.daemon_threads = True
+        threading.Thread(target=osrv.serve_forever, daemon=True).start()
     srv = ThreadingHTTPServer((host, int(port)), Handler)
     srv.daemon_threads = True
-    log(level="info", msg="listening", listen=a.listen, desk=a.desk, config=a.config)
+    log(level="info", msg="listening", listen=a.listen, open_listen=a.open_listen, desk=a.desk, config=a.config)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
