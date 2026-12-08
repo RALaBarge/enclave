@@ -35,8 +35,11 @@ def http_json(url, body=None, headers=None, timeout=900):
 
 
 def call_model(model, messages, temperature, max_tokens):
-    body = {"model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
+    api_model, _, effort = model.partition("@")      # "vendor/model@low" sets reasoning effort
+    body = {"model": api_model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
             "usage": {"include": True}}
+    if effort:
+        body["reasoning"] = {"effort": effort}
     last = None
     for attempt in range(4):
         t = time.time()
