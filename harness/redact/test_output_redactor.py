@@ -30,6 +30,15 @@ class Redact(unittest.TestCase):
     def test_github_token(self):
         self.gone(GH)
 
+    def test_github_fine_grained_token(self):
+        self.gone("github_pat_" + "11ABCDEFG0" + "aB3dE5gH7j" * 5)
+
+    def test_pgp_private_key_block(self):
+        key = "-----BEGIN PGP PRIVATE KEY BLOCK-----\n" + "lQdGBF9mZ2IBEAC" * 6 + "\n-----END PGP PRIVATE KEY BLOCK-----"
+        out = self.r.redact("exported:\n" + key)
+        self.assertNotIn("lQdGBF9mZ2IBEAC", out.text)
+        self.assertTrue(out.redacted)
+
     def test_base64_wrapped_key(self):
         self.gone(base64.b64encode(OR_KEY.encode()).decode())
 

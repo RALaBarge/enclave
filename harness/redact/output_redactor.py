@@ -60,6 +60,8 @@ _SECRET_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("aws_access_key_id", re.compile(r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[A-Z0-9]{16}\b")),
     # GitHub — ghp_, gho_, ghu_, ghs_, ghr_
     ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b")),
+    # GitHub fine-grained personal access token
+    ("github_pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,}\b")),
     # GitLab personal access token
     ("gitlab_token", re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}\b")),
     # Slack tokens
@@ -72,8 +74,8 @@ _SECRET_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b")),
     # PEM-armored private key (RSA / EC / OpenSSH / generic)
     ("private_key_pem", re.compile(
-        r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED |)PRIVATE KEY-----"
-        r"[\s\S]+?-----END (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED |)PRIVATE KEY-----"
+        r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED |)PRIVATE KEY(?: BLOCK)?-----"
+        r"[\s\S]+?-----END (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED |)PRIVATE KEY(?: BLOCK)?-----"
     )),
     # Generic Authorization: Bearer …
     ("bearer_authorization", re.compile(r"(?i)\bAuthorization:\s*Bearer\s+[A-Za-z0-9_\-\.=]{20,}")),

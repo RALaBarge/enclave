@@ -23,7 +23,7 @@ need OLLAMA_VERSION OLLAMA_TGZ_SHA256 LOOM_REPO LOOM_COMMIT DESKBOX_COMMIT PI_RE
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-  nftables python3 python3-venv python3-pip bubblewrap openssh-server \
+  nftables conntrack python3 python3-venv python3-pip bubblewrap openssh-server \
   git curl ca-certificates xz-utils zstd unzip
 
 pin_clone() { # repo commit dest

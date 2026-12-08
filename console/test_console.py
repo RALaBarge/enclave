@@ -874,6 +874,14 @@ class Http(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(body)["tools"][0]["name"], "greet")
 
+    def test_the_console_cannot_be_framed(self):
+        h = http.client.HTTPConnection("127.0.0.1", self.port)
+        h.request("GET", "/", headers={"Host": f"127.0.0.1:{self.port}"})
+        r = h.getresponse()
+        r.read()
+        self.assertEqual(r.getheader("X-Frame-Options"), "DENY")
+        self.assertIn("frame-ancestors 'none'", r.getheader("Content-Security-Policy"))
+
     def test_bad_content_length_is_a_400_not_a_dropped_connection(self):
         for value in ("abc", "-1"):
             with self.subTest(value):

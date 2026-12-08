@@ -48,8 +48,8 @@ Its steps 2, 5 and 9 and the admission verification are unconfirmed and are Open
 
 ## Done (milestones)
 
-- **2026-12-06:** desk-remote (`docs/REMOTE.md`): a harness on another machine uses the desk's tools through a token-authenticated
-  proxy over SSH as `sbxremote`; per-client tokens and tool lists, ownership kept in the desk's job meta, one audit line per call;
+- **2026-12-06:** desk-remote (`docs/REMOTE.md`): a harness on another machine uses the desk's tools through a tailnet-only
+  HTTP proxy (superseded 2026-12-07: no token, tailnet membership is the gate; see `docs/REMOTE.md` and `WONTFIX.md`); per-client tool lists, ownership kept in the desk's job meta, one audit line per call;
   installed and enabled on the core with one client (`ryan-pc`), tools `*-sbx` only. Same day, checked and closed: RPC allowlist (F2,
   landed c385752, running on the core, and the smoke test's `pi-lockdown` check passes); finding F (lite-mode netns, gone with lite mode on
   2026-11-28); Pi admission items 1-2 (`docs/ADMISSION-PI.md`, run on the core); egress allow log (F10, entries seen in the core's kernel
