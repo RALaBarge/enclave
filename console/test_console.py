@@ -335,6 +335,72 @@ class Firewall(unittest.TestCase):
         self.assertNotIn("nope", text)
         self.assertEqual(len(w), 1)
 
+    def test_unresolvable_block_fails_closed(self):
+        p = c.validate_policy({"sbx_ifaces": ["eth1"], "profiles": {"session": {"block": [{"host": "nope.example.com", "proto": "any"}]}}})
+        with self.assertRaises(c.Bad):
+            c.render_ruleset(p, fake_resolve)
+
+    def test_unresolvable_block_apply_saves_nothing(self):
+        def run(calls):
+            base = c.validate_policy({"sbx_ifaces": ["eth1"]})
+            c._save(c.render_ruleset(base)[0], base)
+            before = open(os.path.join(c.ETC, "policy.json")).read()
+            import socket
+            with unittest.mock.patch.object(c.socket, "getaddrinfo", side_effect=socket.gaierror("no")):
+                with self.assertRaises(c.Bad):
+                    c.fw_apply({"profiles": {"session": {"block": [{"host": "nope.example.com", "proto": "any"}]}}}, instant=True)
+            self.assertFalse(any(a[:1] == ["-f"] for a, _ in calls))
+            self.assertEqual(open(os.path.join(c.ETC, "policy.json")).read(), before)
+            self.assertIsNone(c._pending["timer"])
+        self._with_fake_nft(run)
+
+    def test_flush_conntrack(self):
+        CP = subprocess.CompletedProcess
+        seen = []
+        def fake_run(args, **kw):
+            seen.append(args)
+            return CP(args, 0, "", "")
+        with unittest.mock.patch.object(c.subprocess, "run", fake_run):
+            self.assertIsNone(c._flush_conntrack())
+        self.assertEqual(seen, [[c.CONNTRACK, "-D", "-s", "10.77.0.2"]])
+        self.assertEqual(c.SBX_ADDR, "10.77.0.2")
+        for rc, ok in ((1, True), (2, False)):
+            with unittest.mock.patch.object(c.subprocess, "run", lambda args, **kw: CP(args, rc, "", "")):
+                w = c._flush_conntrack()
+                self.assertEqual(w is None, ok, (rc, w))
+        with unittest.mock.patch.object(c.subprocess, "run", side_effect=FileNotFoundError("conntrack")):
+            self.assertIn("conntrack", c._flush_conntrack())
+
+    def test_apply_and_lockdown_flush_conntrack_and_warn_on_failure(self):
+        def run(calls):
+            base = c.validate_policy({"sbx_ifaces": ["eth1"]})
+            c._save(c.render_ruleset(base)[0], base)
+            flushed = []
+            old_flush = c._flush_conntrack
+            c._flush_conntrack = lambda: flushed.append(1) or None
+            try:
+                one = [{"host": "1.2.3.4", "port": 443}]
+                r = c.fw_apply({"profiles": {"session": {"allow": one}, "build": {"allow": one}}}, instant=True)
+                self.assertTrue(r["applied"] and flushed)
+                flushed.clear()
+                c.fw_set_profile("build")
+                self.assertTrue(flushed)
+                flushed.clear()
+                c.fw_apply({"mgmt": [{"cidr": "10.0.0.0/8", "port": 22}]})
+                self.assertTrue(flushed)
+                c.fw_cancel()
+                flushed.clear()
+                c._nft = lambda args, stdin=None: (calls.append((args, stdin)) or LIVE(args, stdin))
+                c.fw_lockdown()
+                self.assertTrue(flushed)
+                c._flush_conntrack = lambda: "conntrack: could not delete sandbox connections (no conntrack)"
+                r = c.fw_apply({"profiles": {"session": {"allow": one}, "build": {"allow": one}}}, instant=True)
+                self.assertTrue(r["applied"])
+                self.assertTrue(any("conntrack" in w for w in r["warnings"]))
+            finally:
+                c._flush_conntrack = old_flush
+        self._with_fake_nft(run)
+
     def test_validation_blocks_injection(self):
         bad = [
             {"allow": [{"host": "a.com; flush ruleset", "port": 1}]},

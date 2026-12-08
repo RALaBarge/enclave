@@ -212,6 +212,15 @@ class LockdownFailed(Exception):
     """The session gate could not force the session profile before a net job."""
 
 
+class ToolStale(Exception):
+    """The tool entry changed or vanished while the job queued; nothing ran on the sandbox."""
+
+    def __init__(self, code, error):
+        self.code = code
+        self.error = error
+        super().__init__(error)
+
+
 def gate_lockdown(path=None, timeout=None):
     """POST /lockdown to sbx-session-gate over its unix socket; raises LockdownFailed unless it answers 200."""
     path = GATE_SOCKET if path is None else path
@@ -286,7 +295,7 @@ class SerialLane:
             started = time.time()
         try:
             status = job()
-        except (SandboxNotReset, LockdownFailed):   # nothing ran on the sandbox
+        except (SandboxNotReset, LockdownFailed, ToolStale):   # nothing ran on the sandbox
             self._handoff()
             raise
         except BaseException:
@@ -576,6 +585,14 @@ class H(BaseHTTPRequestHandler):
             job_started.append(time.time())
             if not ensure_reset():  # the previous reset failed: heal or refuse
                 raise SandboxNotReset()
+            try:
+                fresh = toollist.load(TOOLLIST).get(tool)
+            except (OSError, ValueError):
+                raise ToolStale(500, "toollist_error")
+            if fresh is None:
+                raise ToolStale(403, "unknown_tool")
+            if bool(fresh["network"]) != network or fresh["timeout_s"] != entry["timeout_s"]:
+                raise ToolStale(403, "tool_changed")
             if network and GATE_SOCKET:
                 gate_lockdown()     # raises LockdownFailed: the job never reaches the sandbox
             try:
@@ -587,9 +604,11 @@ class H(BaseHTTPRequestHandler):
                 raise
             # Answer first, then reset with the lane still held: the caller is not kept waiting for a reboot, and the
             # next job still cannot start on a sandbox this one used. A failed reset is recorded and gates that job.
-            self._reply(tool, network, out, enqueued, job_started[0])
-            if not entry["keep"]:   # `keep`: the tool ran no code it was handed (read, grep, ...); no reboot after it
-                reset_sbx()
+            try:
+                self._reply(tool, network, out, enqueued, job_started[0])
+            finally:
+                if not entry["keep"]:   # `keep`: the tool ran no code it was handed (read, grep, ...); no reboot after it
+                    reset_sbx()
             return out["status"]
 
         try:
@@ -602,6 +621,9 @@ class H(BaseHTTPRequestHandler):
         except LockdownFailed as e:
             log(f"ALERT lockdown_failed tool={tool} ({e}); net job refused")
             return self._err(503, "lockdown_failed")
+        except ToolStale as e:
+            log(f"ALERT tool_stale tool={tool} ({e.error})")
+            return self._err(e.code, e.error)
         except LaneFull as q:
             log(f"QUEUE FULL tool={tool} queued={q.queued} depth_max={q.depth_max}")
             return self._lane_busy("queue_full", q)

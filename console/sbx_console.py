@@ -58,6 +58,8 @@ LISTEN = E("SBXC_LISTEN", "127.0.0.1")
 PORT = int(E("SBXC_PORT", "8787"))
 REVERT_S = int(E("SBXC_REVERT_S", "60"))
 NFT = E("SBXC_NFT", "nft")
+CONNTRACK = E("SBXC_CONNTRACK", "conntrack")
+SBX_ADDR = "10.77.0.2"      # the sandbox's address on the bridge; its tracked connections are dropped on every apply
 
 NAME_RE = toollist.TOOL_RE
 HOST_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
@@ -253,8 +255,7 @@ def render_ruleset(policy, resolver=resolve):
         for r in prof["block"]:                  # blocks first: they win over any allow
             v4, v6 = resolver(r["host"])
             if not v4 and not v6:
-                warns.append(f"block {r['host']}: did not resolve, rule skipped")
-                continue
+                raise Bad(f"block {r['host']}: did not resolve")
             fwd += [sb + ln for ln in _block_rules(v4 + v6, r["proto"], r["port"], r["comment"])]
         for ip in policy["dns"]:
             for proto in ("udp", "tcp"):
@@ -332,6 +333,18 @@ table inet sbxfw {{
 def _nft(args, stdin=None):
     p = subprocess.run([NFT] + args, input=stdin, capture_output=True, text=True, timeout=20)
     return p.returncode, (p.stdout if p.returncode == 0 else p.stderr).strip()
+
+
+def _flush_conntrack():
+    """Delete the sandbox's tracked connections, so a new ruleset takes effect at once. Returns a warning, or None.
+    conntrack exits 1 when nothing matched (nothing to delete), which is success."""
+    try:
+        p = subprocess.run([CONNTRACK, "-D", "-s", SBX_ADDR], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"conntrack: could not delete sandbox connections ({e}): established flows may survive until they time out"
+    if p.returncode in (0, 1):
+        return None
+    return f"conntrack: deleting sandbox connections failed (exit {p.returncode}): established flows may survive until they time out"
 
 
 def load_policy():
@@ -442,6 +455,9 @@ def fw_apply(policy, instant=False, keep_deadline=False):
             rc, msg = _nft(["-f", "-"], text)
             if rc:
                 raise Bad(f"nft failed to apply: {msg}")
+            warn = _flush_conntrack()
+            if warn:
+                warns.append(warn)
             _save(text, policy)
             return {"applied": True, "pending": False, "warnings": warns}
         orig = _pending["deadline"] if _pending["timer"] else None
@@ -453,6 +469,9 @@ def fw_apply(policy, instant=False, keep_deadline=False):
         rc, msg = _nft(["-f", "-"], text)
         if rc:
             raise Bad(f"nft failed to apply: {msg}")
+        warn = _flush_conntrack()
+        if warn:
+            warns.append(warn)
         _pending["text"], _pending["policy"], _pending["failed"] = text, policy, False
         # An operator's re-apply gets a fresh window. A caller narrowing the pending change (lockdown) must not: the
         # gate calls it on every session start, which would otherwise keep an unconfirmed change alive for ever.

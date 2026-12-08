@@ -464,6 +464,72 @@ class BrokerTest(unittest.TestCase):
         self.wait_for(lambda: self.get_status()[1]["busy"] is False, "the plain job")
         self.assertEqual(calls, [1])
 
+    def test_a_tool_changed_or_gone_while_queued_is_refused(self):
+        for label, text, error in [
+                ("gone", "other 5\n", "unknown_tool"),
+                ("timeout changed", "greet 9\n", "tool_changed"),
+                ("network changed", "greet 5 net\n", "tool_changed")]:
+            with self.subTest(label):
+                self.use_lane(2, 5)
+                with open(self.tool_list, "w", encoding="utf-8") as f:
+                    f.write("greet 5\n")
+                started, release, ran = threading.Event(), threading.Event(), []
+                def blocking(request, wall_timeout):
+                    started.set()
+                    release.wait(5)
+                    ran.append(request["tool"])
+                    return "ok", OK_ENVELOPE
+                sbx_broker.run_on_sbx = blocking
+                results = {}
+                first = self.post_async(results, "first")
+                self.assertTrue(started.wait(5), "the first job did not start")
+                second = self.post_async(results, "second")
+                self.wait_for(lambda: self.get_status()[1]["queued"] == 1, "the second caller to queue")
+                with open(self.tool_list, "w", encoding="utf-8") as f:
+                    f.write(text)
+                release.set()
+                first.join(5)
+                second.join(5)
+                self.assertFalse(first.is_alive() or second.is_alive())
+                self.assertEqual(results["first"][0], 200)
+                self.assertEqual(results["second"], (403, {"error": error}))
+                self.assertEqual(ran, ["greet"])
+                self.wait_for(lambda: self.get_status()[1]["busy"] is False, "the lane to free")
+                with open(self.tool_list, "w", encoding="utf-8") as f:
+                    f.write("greet 5\n")
+                sbx_broker.run_on_sbx = ok_run
+                self.assertEqual(self.post()[0], 200)
+
+    def test_a_reply_that_raises_still_resets_unless_keep(self):
+        self.use_lane(2, 5)
+        sbx_broker.RESET_CMD = "reset"
+        resets = []
+        sbx_broker._run_reset = lambda: resets.append(1) or 0
+        orig_reply = sbx_broker.H._reply
+        def bad_reply(self, tool, network, out, enqueued, started):
+            raise ValueError("reply boom")
+        sbx_broker.H._reply = bad_reply
+        try:
+            with self.assertRaises((urllib.error.URLError, ConnectionError, OSError)):
+                self.post()
+        finally:
+            sbx_broker.H._reply = orig_reply
+        self.wait_for(lambda: self.get_status()[1]["busy"] is False, "the lane to free after the failed reply")
+        self.assertEqual(resets, [1])
+        self.assertEqual(self.post()[0], 200)
+        self.wait_for(lambda: self.get_status()[1]["busy"] is False, "the reset after the good reply")
+        self.assertEqual(resets, [1, 1])
+        with open(self.tool_list, "w", encoding="utf-8") as f:
+            f.write("greet 5 keep\n")
+        sbx_broker.H._reply = bad_reply
+        try:
+            with self.assertRaises((urllib.error.URLError, ConnectionError, OSError)):
+                self.post()
+        finally:
+            sbx_broker.H._reply = orig_reply
+        self.wait_for(lambda: self.get_status()[1]["busy"] is False, "the lane to free after the keep reply")
+        self.assertEqual(resets, [1, 1])
+
     # -- queue limits ----------------------------------------------------
 
     def test_queue_full_answers_503_with_depth(self):
